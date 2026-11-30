@@ -179,7 +179,16 @@ jobs:
                   assert len(tools) == 41, f"stdio surface has {len(tools)} tools"
                   prompts = await client.list_prompts()
                   assert len(prompts) == 3, f"stdio surface has {len(prompts)} prompts"
+                  resources = {str(r.uri) for r in await client.list_resources()}
+                  assert resources == {
+                      "data://ph-civic/civic-framing", "data://ph-civic/source-catalog"
+                  }, resources
                   result = await client.call_tool("get_data_freshness", {})
+                  assert result.structured_content["source_health"] == {}
+                  assert all(
+                      set(cache) == {"size", "ttl_seconds"}
+                      for cache in result.structured_content["cache_age"].values()
+                  )
                   print("stdio OK:", result.structured_content["server_version"],
                         result.structured_content["tool_count"], "tools")
 
