@@ -136,7 +136,7 @@ SOURCE_CATALOG: list[dict] = [
     {
         "source": "Official Gazette RSS",
         "source_url": "https://www.officialgazette.gov.ph/feed/",
-        "freshness": "New issuances posted the same day; feed rebuilds on every request",
+        "freshness": "Publisher-provided dates in the RSS feed; update cadence is not guaranteed",
         "cache_ttl_seconds": 1200,
         "license": "Public, Official Gazette government record, RA 8293 section 176 default",
     },
@@ -184,8 +184,9 @@ async def get_data_freshness() -> dict:
     Doubles as the version and health endpoint: returns server_version so an
     agent can confirm which release it is talking to. Also returns the full
     upstream-source catalog: cache TTLs, freshness expectations, and
-    licenses. Use it to judge whether a stale cached response is fine or a
-    re-fetch is needed.
+    licenses. asof is the time of this probe, not an upstream observation.
+    cache_age is a legacy field name: it reports cache sizes and configured
+    TTLs, not how old individual entries are.
 
     Examples:
       get_data_freshness()  # the only call, it takes no arguments
@@ -215,7 +216,8 @@ async def get_data_freshness() -> dict:
             name: {"size": len(cache), "ttl_seconds": cache.ttl} for name, cache in CACHES.items()
         },
         "note": (
-            "Cache TTLs are per-source. Times are server-side wall clock. "
+            "asof is the probe time. cache_age reports sizes and configured TTLs, "
+            "not entry ages. "
             "Upstream freshness varies independently of our cache window. "
             "Call this tool to confirm the running server version when "
             "debugging agent behaviour."
