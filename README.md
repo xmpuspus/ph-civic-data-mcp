@@ -169,7 +169,7 @@ request with an HTTP 403, so `describe_psa_dataset` first is the only way in.
 - "Any weather alerts active in Bicol?" `get_weather_alerts`
 - "How much solar radiation does Palawan get?" `get_solar_and_climate`
 - "What is today's air quality in Manila?" `get_air_quality`
-- "How has Mindanao's vegetation changed this year?" `get_vegetation_index`
+- "How did vegetation near Davao City change in 2025?" `get_vegetation_index`
 - "List the latest PAGASA weather advisories." `list_pagasa_advisory_files`
 - "What is the Philippine GDP per capita trend?" `get_world_bank_indicator`
 
@@ -309,7 +309,7 @@ actually reports.
 | NASA POWER | Daily solar irradiance and climate at any point | Daily, ~3-day latency | 24 h | Public domain (NASA) |
 | Open-Meteo air quality | PM2.5, PM10, NO2, SO2, O3, CO, and AQI | Hourly | 15 min | Open-Meteo CC-BY 4.0 |
 | Open-Meteo flood forecast | Daily river discharge forecast (GloFAS model) for the nearest river cell | Daily GloFAS model run | 1 h | Open-Meteo CC-BY 4.0 |
-| NASA MODIS NDVI | NDVI and EVI vegetation indices at any point | 16-day composite, ~14-day latency | 24 h | Public domain (NASA / ORNL) |
+| NASA MODIS NDVI | MOD13Q1 NDVI and EVI vegetation indices | Historical 16-day composites | 24 h | Public domain (NASA / ORNL) |
 | USGS FDSN | Philippine-region earthquakes, cross-checked against PHIVOLCS | Real-time global feed | 10 min | Public domain (USGS) |
 | NOAA IBTrACS | Historical tropical cyclone tracks through the Philippine AOR | Annual update | 24 h | Public domain (NOAA) |
 | World Bank Open Data | Philippine macroeconomic indicators | Annual; lag varies by indicator | 24 h | World Bank Open Data CC-BY 4.0 |
@@ -319,6 +319,12 @@ actually reports.
 | PSIC | Industrial classification code lookup, by code prefix or description | PSIC revisions change on the order of years | 24 h | PSA Philippine Standard Industrial Classification (PSIC), CC BY 4.0 |
 | COMELEC 2025 election results | Precinct-level vote tallies, region down to barangay | Archive frozen 2025-05-16 10:00:09 AM; a fixed public record, not a live feed | 24 h | Public, COMELEC 2025 election results archive |
 <!-- source-matrix:end -->
+
+Terra stopped collecting new observations on December 1, 2026. The historical
+MOD13Q1 NDVI and EVI archive remains available. Some products from observations
+acquired before the cutoff may still be delivered afterward.
+See the [NASA Earthdata notice](https://www.earthdata.nasa.gov/data/alerts-outages/new-terra-observations-cease-december-1-2026)
+and the [LP DAAC announcement](https://forum.earthdata.nasa.gov/viewtopic.php?t=8363).
 
 `PAGASA_API_TOKEN` is the only environment variable, and it is optional.
 PAGASA gates it behind a formal request. Without it, forecasts use
