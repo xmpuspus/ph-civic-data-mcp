@@ -129,14 +129,17 @@ async def get_vegetation_index(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> dict:
-    """NASA MODIS MOD13Q1 NDVI and EVI vegetation index at any coordinate.
+    """Query the historical Terra MODIS MOD13Q1 NDVI and EVI archive for a point.
+
+    Terra stopped collecting new observations on December 1, 2026. The archive
+    remains available, and some products from observations acquired before the
+    cutoff may still be delivered afterward.
 
     NDVI (Normalized Difference Vegetation Index) ranges -1 to 1. Higher
     values indicate denser healthy vegetation. EVI is more sensitive in
-    high-biomass areas. The composite period is 16 days at 250m resolution.
-    Useful for farm monitoring, deforestation tracking, and drought checks. Examples:
+    high-biomass areas. The archive contains 16-day composites at 250 m resolution.
+    Useful for farm monitoring, deforestation tracking, and drought checks. Example:
 
-      get_vegetation_index(15.58, 121.0)                              # last ~90 days at a point in Isabela
       get_vegetation_index(15.58, 121.0, "2026-08-01", "2026-08-15")  # a fixed 15-day window
 
     On failure: both MODIS bands failing returns data_status "unavailable",
