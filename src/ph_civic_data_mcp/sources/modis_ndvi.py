@@ -6,10 +6,12 @@ https://modis.ornl.gov/data/modis_webservice.html
 
 from __future__ import annotations
 
-from datetime import date as date_cls, datetime, timedelta, timezone
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from datetime import date as date_cls
 
-from ph_civic_data_mcp.models.climate import VegetationIndex, VegetationSample
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.models.climate import VegetationIndex, VegetationSample
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
 from ph_civic_data_mcp.utils.envelope import DATA_STATUS_UNAVAILABLE, failure_result
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
@@ -26,11 +28,29 @@ MAX_SPAN_DAYS = 366
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _date_to_modis(d: date_cls) -> str:
     return d.strftime("A%Y%j")
+
+
+def _subset_windows(start: date_cls, end: date_cls) -> Iterator[tuple[date_cls, date_cls]]:
+    """Split before each eleventh MOD13Q1 date, retaining both requested endpoints."""
+    window_start = start
+    count = 0
+    for year in range(start.year, end.year + 1):
+        # Composite labels restart on January 1, including after leap years.
+        january = date_cls(year, 1, 1)
+        for offset in range(0, 365, 16):
+            composite = january + timedelta(days=offset)
+            if start <= composite <= end:
+                if count == 10:
+                    yield window_start, composite - timedelta(days=1)
+                    window_start = composite
+                    count = 0
+                count += 1
+    yield window_start, end
 
 
 def _modis_to_date(s: str) -> str:
@@ -142,6 +162,9 @@ async def get_vegetation_index(
 
       get_vegetation_index(15.58, 121.0, "2026-08-01", "2026-08-15")  # a fixed 15-day window
 
+    Long ranges are split into requests of at most ten composite dates per band.
+    Failed windows are identified in caveats; successful windows remain in samples.
+
     On failure: both MODIS bands failing returns data_status "unavailable",
     upstream_error true, samples [], and both band errors in caveats. One
     band failing still returns the other band's samples, but data_status
@@ -245,18 +268,21 @@ async def get_vegetation_index(
     if ckey in cache:
         return cache[ckey]
 
-    start_m = _date_to_modis(sd)
-    end_m = _date_to_modis(ed)
-
     band_errors: list[str] = []
-    payloads: list[tuple[str, dict]] = []
-    for band in (NDVI_BAND.lstrip("_"), EVI_BAND.lstrip("_")):
-        try:
-            payloads.append((band, await _fetch_subset(latitude, longitude, start_m, end_m, band)))
-        except MODISUpstreamError as exc:
-            band_errors.append(str(exc))
+    entries: list[tuple[str, str, float]] = []
+    successful_subsets = 0
+    for start, end in _subset_windows(sd, ed):
+        for band in (NDVI_BAND.lstrip("_"), EVI_BAND.lstrip("_")):
+            try:
+                payload = await _fetch_subset(
+                    latitude, longitude, _date_to_modis(start), _date_to_modis(end), band
+                )
+                entries.extend(_parse_band_entries(band, payload))
+                successful_subsets += 1
+            except MODISUpstreamError as exc:
+                band_errors.append(f"{band} ({start} to {end}): {exc}")
 
-    if not payloads:
+    if not successful_subsets:
         # Both bands failed. Never cache: a transient outage must not pin "no
         # vegetation here" for the 24h TTL.
         return failure_result(
@@ -271,23 +297,15 @@ async def get_vegetation_index(
         )
 
     samples: dict[str, VegetationSample] = {}
-    for band, payload in payloads:
-        try:
-            entries = _parse_band_entries(band, payload)
-        except MODISUpstreamError as exc:
-            band_errors.append(str(exc))
+    for composite_date, band_name, raw_val in entries:
+        if raw_val <= -3000:
             continue
-        for composite_date, band_name, raw_val in entries:
-            if raw_val <= -3000:
-                continue
-            value = raw_val * NDVI_SCALE
-            sample = samples.setdefault(
-                composite_date, VegetationSample(composite_date=composite_date)
-            )
-            if "NDVI" in band_name.upper():
-                sample.ndvi = round(value, 4)
-            elif "EVI" in band_name.upper():
-                sample.evi = round(value, 4)
+        value = raw_val * NDVI_SCALE
+        sample = samples.setdefault(composite_date, VegetationSample(composite_date=composite_date))
+        if "NDVI" in band_name.upper():
+            sample.ndvi = round(value, 4)
+        elif "EVI" in band_name.upper():
+            sample.evi = round(value, 4)
 
     ordered = sorted(samples.values(), key=lambda s: s.composite_date)
 
@@ -301,7 +319,7 @@ async def get_vegetation_index(
     ).model_dump(mode="json")
 
     caveats: list[str] = list(band_errors)
-    if not ordered:
+    if not ordered and not band_errors:
         caveats.append(
             "No MODIS composites returned. Pixel may be over water, or the date "
             "range may not include a completed 16-day composite."
@@ -310,9 +328,7 @@ async def get_vegetation_index(
         result["caveats"] = caveats
 
     if band_errors:
-        # One band failed while the other came back. The samples that did
-        # arrive are real, but this is a partial answer, so it must not
-        # enter the cache under the missing band's data.
+        # Keep successful windows, but never cache an incomplete range.
         result["data_status"] = DATA_STATUS_UNAVAILABLE
         result["upstream_error"] = True
         return result
