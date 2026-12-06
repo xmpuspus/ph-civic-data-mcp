@@ -8,6 +8,9 @@ upstream failure on both bands (never cached), a partial failure on one band
 
 from __future__ import annotations
 
+from datetime import date, datetime, timedelta
+from itertools import pairwise
+
 import httpx
 import pytest
 
@@ -216,3 +219,79 @@ async def test_both_bands_all_non_numeric_values_is_upstream_error_never_cached(
     result = await modis_module.get_vegetation_index(15.58, 121.0, "2026-08-01", "2026-08-15")
     assert result["upstream_error"] is True
     assert len(CACHES["modis_ndvi"]) == 0
+
+
+@pytest.fixture
+def capped_ornl(monkeypatch):
+    # ORNL labels MOD13Q1 by day-of-year 001, 017, ..., 353 in each year.
+    calendar = [
+        date(year, 1, 1) + timedelta(days=offset)
+        for year in (2023, 2024, 2025)
+        for offset in range(0, 353, 16)
+    ]
+    calls = []
+    failures = set()
+
+    async def fetch(client, method, url, *, params, headers):
+        start, end = (
+            datetime.strptime(params[key], "A%Y%j").date() for key in ("startDate", "endDate")
+        )
+        band = params["band"]
+        dates = [d for d in calendar if start <= d <= end]
+        calls.append((band, start, end))
+        if len(dates) > 10:
+            return httpx.Response(400, request=httpx.Request(method, url))
+        if (band, start) in failures:
+            raise httpx.ReadTimeout("fixture timeout")
+        rows = [
+            {"calendar_date": d.isoformat(), "band": band, "data": [5000]} for d in reversed(dates)
+        ]
+        return _json_response(method, url, {"subset": rows + rows[:1]})
+
+    monkeypatch.setattr(modis_module, "fetch_with_retry", fetch)
+    return calendar, calls, failures
+
+
+@pytest.mark.parametrize(
+    "start,end,dates,windows",
+    [
+        ("2024-01-01", "2024-06-08", 10, 1),
+        ("2024-01-01", "2024-06-09", 11, 2),
+        ("2023-12-19", "2024-05-24", 11, 2),
+        ("2024-01-01", "2025-01-01", 24, 3),
+        ("2024-12-31", "2025-03-31", 6, 1),
+        ("2024-01-02", "2024-01-16", 0, 1),
+    ],
+)
+async def test_capped_subset_returns_all_dates(capped_ornl, start, end, dates, windows):
+    calendar, calls, _ = capped_ornl
+    result = await modis_module.get_vegetation_index(15, 121, start, end)
+    expected = [d.isoformat() for d in calendar if start <= d.isoformat() <= end]
+    assert len(expected) == dates
+    assert not result.get("upstream_error")
+    assert [s["composite_date"] for s in result["samples"]] == expected
+    assert all(s["ndvi"] == s["evi"] == 0.5 for s in result["samples"])
+    assert len(CACHES["modis_ndvi"]) == 1
+    for band in ("250m_16_days_NDVI", "250m_16_days_EVI"):
+        ranges = [(a, b) for name, a, b in calls if name == band]
+        assert len(ranges) == windows
+        assert ranges[0][0].isoformat() == start and ranges[-1][1].isoformat() == end
+        assert all(left[1] + timedelta(days=1) == right[0] for left, right in pairwise(ranges))
+
+
+async def test_failed_middle_subset_preserves_successful_windows(capped_ornl):
+    calendar, calls, failures = capped_ornl
+    args = (15, 121, "2024-01-01", "2024-12-31")
+    failures.add(("250m_16_days_EVI", date(2024, 6, 9)))
+    result = await modis_module.get_vegetation_index(*args)
+    assert result["data_status"] == "unavailable" and result["upstream_error"]
+    assert any("EVI" in c and "2024-06-09" in c for c in result["caveats"])
+    assert len(calls) == 6 and not CACHES["modis_ndvi"]
+    dates = [d.isoformat() for d in calendar if d.year == 2024]
+    assert [s["composite_date"] for s in result["samples"]] == dates
+    assert all(s["ndvi"] == 0.5 for s in result["samples"])
+    assert [s["evi"] for s in result["samples"]] == [0.5] * 10 + [None] * 10 + [0.5] * 3
+    failures.clear()
+    retry = await modis_module.get_vegetation_index(*args)
+    assert len(calls) == 12 and not retry.get("upstream_error")
+    assert len(CACHES["modis_ndvi"]) == 1
