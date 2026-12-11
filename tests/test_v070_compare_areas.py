@@ -441,3 +441,61 @@ async def test_compare_unknown_vintage_next_to_a_dated_row_is_not_comparable(mon
     joined = " ".join(out["caveats"])
     assert "population" in joined
     assert "Cebu City" in joined
+
+
+@pytest.mark.parametrize(
+    "metric,period,area,value,status,comparable,transport",
+    [
+        ("headline_inflation_pct", "2026 July", "Region XI", 0.0, "success", True, "success"),
+        ("headline_inflation_pct", "2026 July", "Region VII", 0.0, "success", False, "success"),
+        ("headline_inflation_pct", "2026 June", "Region XI", 2.0, "success", False, "success"),
+        ("headline_inflation_pct", None, "Region XI", 2.0, "success", False, "success"),
+        ("headline_inflation_pct", "2026 July", None, 2.0, "success", False, "success"),
+        ("employment_rate_pct", "2026 July", None, 0.0, "success", False, "success"),
+        ("employment_rate_pct", "2026 July", None, None, "success", False, "success"),
+        ("employment_rate_pct", None, None, None, "unavailable", False, "indeterminate"),
+    ],
+)
+async def test_economic_receipt(
+    monkeypatch, metric, period, area, value, status, comparable, transport
+):
+    a = _profile(name="Cebu City")
+    b = _profile(name="Davao City", psgc_code="112402000")
+    block = compare._METRIC_BLOCK[metric]
+    for profile, date, region, number, state in [
+        (a, "2026 July", "Region VII", 0.0, "success"),
+        (b, period, area, value, status),
+    ]:
+        profile["economy"].update(
+            {metric: number, f"{block}_reference_period": date, "inflation_area": region}
+        )
+        profile["blocks"][block] = state
+    places = ["Cebu City", "Davao City"]
+    _install(monkeypatch, dict(zip(places, [a, b])))
+    result = await compare.compare_areas(places, [metric])
+    csv_result = await compare.compare_areas(places, [metric], "csv")
+    assert csv_result["export"] == (
+        f"location,resolved_name,psgc_code,level,{metric}\r\n"
+        "Cebu City,Cebu City,072217000,city,0.0\r\n"
+        f"Davao City,Davao City,112402000,city,{'' if value is None else value}\r\n"
+    )
+    assert result["rows"][1] == {
+        "location": places[1],
+        "resolved_name": places[1],
+        "psgc_code": "112402000",
+        "level": "city",
+        metric: value,
+    }
+    assert result["comparable"] is comparable
+    assert result["data_status"] == transport
+    labor = block == "labor"
+    assert result["comparison_receipt"][metric][1] == {
+        "row_psgc_code": "112402000",
+        "reference_period": period,
+        "source": "PSA LFS" if labor else "PSA CPI",
+        "unit": "percent",
+        "observation_geography": ("Philippines" if labor else area) if value is not None else None,
+        "block_status": status,
+        "missing": value is None,
+    }
+    assert any(("national" if labor else "regional") in c for c in result["caveats"])
