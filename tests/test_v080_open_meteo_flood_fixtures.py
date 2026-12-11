@@ -238,7 +238,7 @@ async def test_twenty_concurrent_cold_calls_fetch_once(monkeypatch):
 async def test_a_non_finite_discharge_reads_as_null_not_as_a_number(monkeypatch, bad_number):
     payload = {
         **FLOOD_PAYLOAD,
-        "daily": {"time": ["2026-09-05"], "river_discharge": [bad_number]},
+        "daily": {"time": ["2026-09-05", "2026-09-06"], "river_discharge": [bad_number, 1.5]},
     }
 
     async def _fake(client, method, url, **kwargs):
@@ -246,9 +246,9 @@ async def test_a_non_finite_discharge_reads_as_null_not_as_a_number(monkeypatch,
 
     monkeypatch.setattr(flood_module, "fetch_with_retry", _fake)
 
-    result = await flood_module.get_flood_forecast("Marikina", forecast_days=1)
+    result = await flood_module.get_flood_forecast("Marikina", forecast_days=2)
     assert result["data_status"] == "success"
-    assert result["days"][0]["river_discharge_m3s"] is None
+    assert [day["river_discharge_m3s"] for day in result["days"]] == [None, 1.5]
 
 
 @pytest.mark.asyncio
@@ -319,7 +319,17 @@ async def test_a_psgc_outage_during_resolution_is_upstream_error_not_unknown_pla
 
 
 @pytest.mark.asyncio
-async def test_all_null_discharge_is_indeterminate_and_same_key_recovers(monkeypatch):
+@pytest.mark.parametrize(
+    "first_date,discharge",
+    [
+        pytest.param("2026-09-05", [None, None], id="null-central-with-bounds"),
+        pytest.param("2026-09-05", ["NaN", "-Infinity"], id="nonfinite-central-with-bounds"),
+        pytest.param(None, [5.0, None], id="finite-only-on-rejected-date"),
+    ],
+)
+async def test_no_usable_discharge_is_indeterminate_and_same_key_recovers(
+    monkeypatch, first_date, discharge
+):
     from fastmcp import Client
 
     from ph_civic_data_mcp.server import mcp
@@ -328,8 +338,8 @@ async def test_all_null_discharge_is_indeterminate_and_same_key_recovers(monkeyp
     responses = iter(
         [
             {
-                "time": dates,
-                "river_discharge": [None, None],
+                "time": [first_date, dates[1]],
+                "river_discharge": discharge,
                 "river_discharge_min": [1, 2],
                 "river_discharge_max": [3, 4],
             },
