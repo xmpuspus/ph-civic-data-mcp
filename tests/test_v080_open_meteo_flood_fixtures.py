@@ -316,3 +316,48 @@ async def test_a_psgc_outage_during_resolution_is_upstream_error_not_unknown_pla
     assert result["days"] == []
     assert any("PSGC down" in c for c in result["caveats"]), result["caveats"]
     assert len(CACHES["open_meteo_flood"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_all_null_discharge_is_indeterminate_and_same_key_recovers(monkeypatch):
+    from fastmcp import Client
+
+    from ph_civic_data_mcp.server import mcp
+
+    dates = ["2026-09-05", "2026-09-06"]
+    responses = iter(
+        [
+            {
+                "time": dates,
+                "river_discharge": [None, None],
+                "river_discharge_min": [1, 2],
+                "river_discharge_max": [3, 4],
+            },
+            {"time": dates, "river_discharge": [0, None]},
+        ]
+    )
+    calls = 0
+
+    async def fetch(client, method, url, **kwargs):
+        nonlocal calls
+        calls += 1
+        return _json_response(method, url, {"daily": next(responses)})
+
+    monkeypatch.setattr(flood_module, "fetch_with_retry", fetch)
+    args = {"location": "Marikina", "forecast_days": 2}
+    async with Client(mcp) as client:
+        failed = (await client.call_tool("get_flood_forecast", args)).structured_content
+        assert failed["data_status"] == "indeterminate"
+        assert failed["upstream_error"] and failed["days"] == []
+        assert not CACHES["open_meteo_flood"]
+
+        recovered = (await client.call_tool("get_flood_forecast", args)).structured_content
+        assert recovered["data_status"] == "success"
+        assert [day["date"] for day in recovered["days"]] == dates
+        assert [day["river_discharge_m3s"] for day in recovered["days"]] == [0.0, None]
+        for day in recovered["days"]:
+            assert day["river_discharge_min_m3s"] is None
+            assert day["river_discharge_max_m3s"] is None
+        cached = (await client.call_tool("get_flood_forecast", args)).structured_content
+        assert cached == recovered
+        assert calls == 2
