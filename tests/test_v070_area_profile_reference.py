@@ -65,6 +65,15 @@ async def _ok_dict(*args, **kwargs):
     return {"reference_period": "2026-07", "headline_inflation_pct": 1.2}
 
 
+async def _inflation(*, area):
+    assert area == "Region VIII"
+    return {
+        "area": "Eastern Visayas",
+        "reference_period": "2026 July",
+        "headline_inflation_pct": 0.0,
+    }
+
+
 async def _ok_list(*args, **kwargs):
     return []
 
@@ -72,7 +81,7 @@ async def _ok_list(*args, **kwargs):
 def _install_common_mocks(monkeypatch):
     monkeypatch.setattr(autostitch_module, "resolve_ph_location", _resolve)
     monkeypatch.setattr(autostitch_module, "get_location_hierarchy", _hierarchy)
-    monkeypatch.setattr(autostitch_module, "get_inflation_stats", _ok_dict)
+    monkeypatch.setattr(autostitch_module, "get_inflation_stats", _inflation)
     monkeypatch.setattr(autostitch_module, "get_labor_stats", _ok_dict)
     monkeypatch.setattr(autostitch_module, "assess_area_risk", _ok_dict)
     monkeypatch.setattr(autostitch_module, "get_weather_forecast", _ok_dict)
@@ -353,3 +362,8 @@ async def test_infra_is_skipped_when_the_place_does_not_resolve(monkeypatch):
 
     assert profile["blocks"]["infra"] == autostitch_module.BLOCK_SKIPPED
     assert profile["procurement"]["infra_notice_count"] is None
+
+
+async def test_inflation_area_preserves_upstream_label(_same_vintage_mocks):
+    profile = await autostitch_module.get_area_profile("Tacloban")
+    assert profile["economy"]["inflation_area"] == "Eastern Visayas"

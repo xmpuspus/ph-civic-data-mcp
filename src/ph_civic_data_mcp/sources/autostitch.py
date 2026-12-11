@@ -391,6 +391,7 @@ async def get_area_profile(location: str) -> dict:
         },
         "economy": {
             "headline_inflation_pct": inflation.get("headline_inflation_pct"),
+            "inflation_area": inflation.get("area"),
             "inflation_reference_period": inflation.get("reference_period"),
             "labor_force_participation_rate_pct": labor.get("labor_force_participation_rate_pct"),
             "employment_rate_pct": labor.get("employment_rate_pct"),

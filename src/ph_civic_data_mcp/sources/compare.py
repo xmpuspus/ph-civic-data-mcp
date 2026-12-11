@@ -115,6 +115,32 @@ def _vintage_value(profile: dict, metric: str) -> object:
     return None
 
 
+def _economic_receipt(metric: str, rows: list[dict], profiles: list) -> list[dict]:
+    block = _METRIC_BLOCK[metric]
+    labor = block == "labor"
+    observations = []
+    for row, profile in zip(rows, profiles):
+        failed = isinstance(profile, BaseException)
+        economy = {} if failed else profile.get("economy") or {}
+        status = DATA_STATUS_UNAVAILABLE if failed else (profile.get("blocks") or {}).get(block)
+        missing = row[metric] is None
+        geography = None
+        if not missing and status == DATA_STATUS_SUCCESS:
+            geography = "Philippines" if labor else economy.get("inflation_area")
+        observations.append(
+            {
+                "source": "PSA LFS" if labor else "PSA CPI",
+                "unit": "percent",
+                "row_psgc_code": row["psgc_code"],
+                "observation_geography": geography,
+                "reference_period": economy.get(f"{block}_reference_period"),
+                "block_status": status,
+                "missing": missing,
+            }
+        )
+    return observations
+
+
 def _validate_request(locations: object, metrics: object, format: object) -> str | None:
     """Check the request before any network call. Return the problem, or None."""
     if not isinstance(locations, list) or not (MIN_LOCATIONS <= len(locations) <= MAX_LOCATIONS):
@@ -215,7 +241,8 @@ async def compare_areas(
         format: "json" (default) or "csv".
 
     Returns: rows (one per place, with resolved_name, psgc_code, level, and
-    one column per metric), the effective metrics list, comparable, a blocks
+    one column per metric), comparison_receipt (economic observations by metric in
+    row order), the effective metrics list, comparable, a blocks
     dict per place, caveats, data_status, upstream_error, validation_error,
     source, source_url, license, disclaimer, data_retrieved_at. csv format
     also returns export, a CSV string with a header row.
@@ -294,6 +321,33 @@ async def compare_areas(
         caveats.append(
             "comparability needs every place to resolve; unresolved: " + ", ".join(unresolved_rows)
         )
+
+    receipt = {}
+    for metric in effective_metrics:
+        if metric not in ("employment_rate_pct", "headline_inflation_pct"):
+            continue
+        observations = _economic_receipt(metric, rows, gathered)
+        receipt[metric] = observations
+        periods = {obs["reference_period"] for obs in observations}
+        if len(periods) != 1 or not all(periods):
+            comparable = False
+            caveats.append(f"{metric}: reference periods differ or are unknown.")
+        if any(
+            obs["missing"] or obs["block_status"] != DATA_STATUS_SUCCESS for obs in observations
+        ):
+            comparable = False
+            caveats.append(
+                f"{metric}: a requested observation is missing or its block did not succeed."
+            )
+        if metric == "employment_rate_pct":
+            comparable = False
+            caveats.append("PSA LFS employment is shared national context for all places.")
+        else:
+            caveats.append("PSA CPI compares regional inflation and cannot measure city inflation.")
+            areas = {obs["observation_geography"] for obs in observations}
+            if not all(areas) or len(areas) != len(rows):
+                comparable = False
+                caveats.append("CPI observation areas are shared or unknown.")
 
     for metric in _VINTAGE_METRICS:
         if metric not in effective_metrics:
@@ -374,6 +428,7 @@ async def compare_areas(
 
     out = {
         "rows": rows,
+        "comparison_receipt": receipt,
         "metrics": effective_metrics,
         "comparable": comparable,
         "blocks": blocks,
