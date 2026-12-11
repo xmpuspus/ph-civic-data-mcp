@@ -118,8 +118,8 @@ async def get_flood_forecast(location: str, forecast_days: int = 7, past_days: i
     and days []. A response with no readable daily.time entries, or a
     river_discharge list shorter than daily.time (including an empty
     list), returns data_status "indeterminate", with upstream_error true,
-    days [], and is never cached. The same applies when the provider returns null
-    river_discharge for every forecast date.
+    days [], and is never cached. The same applies when no readable forecast date
+    has a finite river_discharge value.
 
     Args:
         location: City, municipality, or province name.
@@ -293,11 +293,11 @@ async def _forecast_uncached(location: str, forecast_days: int, past_days: int, 
             }
         )
 
-    if not days or all(value is None for value in discharge[: len(times)]):
+    if all(day["river_discharge_m3s"] is None for day in days):
         return failure_result(
             OPEN_METEO_FLOOD_SOURCE,
             OPEN_METEO_FLOOD_URL,
-            "Open-Meteo Flood sent only null river_discharge values for the forecast dates."
+            "Open-Meteo Flood sent no usable river_discharge values for the forecast dates."
             if days
             else "Open-Meteo Flood sent a daily.time series with no readable dates.",
             data_status=DATA_STATUS_INDETERMINATE,
