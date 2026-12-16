@@ -96,7 +96,7 @@ docker build -t ph-civic-data-mcp .
 
 The image runs as a non-root user and ships a healthcheck.
 
-![setup](docs/demo_setup.gif)
+![setup](https://raw.githubusercontent.com/xmpuspus/ph-civic-data-mcp/main/docs/demo_setup.gif)
 
 That recording is `vhs docs/demo_setup.tape`. It spawns Claude Code with
 `--mcp-config` pointed at this server, and Claude fans out to
@@ -207,7 +207,7 @@ Two MCP resources carry context a client can read without a tool call.
 - `data://ph-civic/civic-framing` is the language rule for accountability output.
 
 Full signatures, arguments, and limits for all 41 tools:
-**[docs/tool-reference.md](docs/tool-reference.md)**.
+**[docs/tool-reference.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/tool-reference.md)**.
 
 ## Get a full profile for one place
 
@@ -395,10 +395,10 @@ The server pins `fastmcp>=4.0.0,<5.0.0`, currently 4.0.2 on MCP SDK 2.1.1.
 
 ## More
 
-- **[docs/tool-reference.md](docs/tool-reference.md)** for all 41 tools
-- **[CHANGELOG.md](CHANGELOG.md)** for release history
-- **[docs/SUBMISSIONS.md](docs/SUBMISSIONS.md)** for directory listings
-- **[docs/fastmcp-4-evaluation.md](docs/fastmcp-4-evaluation.md)** for the
+- **[docs/tool-reference.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/tool-reference.md)** for all 41 tools
+- **[CHANGELOG.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/CHANGELOG.md)** for release history
+- **[docs/SUBMISSIONS.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/SUBMISSIONS.md)** for directory listings
+- **[docs/fastmcp-4-evaluation.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/fastmcp-4-evaluation.md)** for the
   FastMCP 4 upgrade decision
 - Issues and pull requests: [github.com/xmpuspus/ph-civic-data-mcp](https://github.com/xmpuspus/ph-civic-data-mcp)
 
