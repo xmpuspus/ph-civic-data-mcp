@@ -379,6 +379,7 @@ async def get_area_profile(location: str) -> dict:
         "demographics": {
             "population": pop_value,
             "population_year": population.get("year"),
+            "population_source_table": population.get("source_table"),
             "population_census": population.get("census"),
             "population_reference": population.get("reference_note"),
             "population_geography": population.get("geography"),
@@ -387,6 +388,7 @@ async def get_area_profile(location: str) -> dict:
             "population_reference_date": population.get("reference_date"),
             "poverty_incidence_pct": poverty.get("poverty_incidence_pct"),
             "poverty_reference_year": poverty.get("reference_year"),
+            "poverty_source_table": poverty.get("source_table"),
             "poverty_area": poverty.get("region"),
         },
         "economy": {

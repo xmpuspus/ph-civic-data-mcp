@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from ph_civic_data_mcp._mcp import mcp
 from ph_civic_data_mcp.sources.autostitch import PROFILE_DISCLAIMER, get_area_profile
@@ -101,18 +101,121 @@ def _extract_metric(profile: dict, metric: str) -> object:
     return None
 
 
-def _vintage_value(profile: dict, metric: str) -> object:
-    """Read the vintage year for a compared metric, straight from the block.
+def _label(value: object) -> str:
+    return " ".join(value.strip(" .").casefold().split()) if isinstance(value, str) else ""
 
-    Read even when the caller did not ask for the year column, because the
-    comparability check needs it regardless of which columns show.
-    """
-    demographics = profile.get("demographics") or {}
-    if metric == "population":
-        return demographics.get("population_year")
-    if metric == "poverty_incidence_pct":
-        return demographics.get("poverty_reference_year")
-    return None
+
+def _city_label(name: str) -> str:
+    return name.removeprefix("city of ").removesuffix(" city")
+
+
+def _census_matches(row: dict, obs: dict) -> bool:
+    level = row["level"]
+    if level not in ("region", "province", "city", "municipality", "barangay"):
+        return False
+    allowed = {level}
+    if level in ("city", "municipality"):
+        allowed.add("city_or_municipality")
+    if level == "city":
+        allowed.add("highly_urbanized_city")
+    if _label(obs["observation_level"]) not in allowed:
+        return False
+    # A legacy nine-digit PSGC can resolve to a ten-digit census code.
+    code, row_code = obs["observation_psgc_code"], row["psgc_code"]
+    if code is not None:
+        if not isinstance(code, str) or not code.isdigit() or not isinstance(row_code, str):
+            return False
+        if len(code) == len(row_code) and code != row_code:
+            return False
+        if len(code) != len(row_code) and (len(row_code), len(code)) != (9, 10):
+            return False
+    area, name = _label(obs["observation_geography"]), _label(row["resolved_name"])
+    if level == "city":
+        area, name = _city_label(area), _city_label(name)
+    return bool(area) and area == name
+
+
+def _demographic_receipt(metric: str, rows: list[dict], profiles: list) -> list[dict]:
+    """Keep PSA observations in row order, even for aliases or repeated inputs."""
+    population = metric == "population"
+    block = _METRIC_BLOCK[metric]
+    observations = []
+    for row, profile in zip(rows, profiles):
+        failed = isinstance(profile, BaseException)
+        data = {} if failed else profile.get("demographics") or {}
+        status = DATA_STATUS_UNAVAILABLE if failed else (profile.get("blocks") or {}).get(block)
+        year = data.get("population_year" if population else "poverty_reference_year")
+        geography = data.get("population_geography" if population else "poverty_area")
+        obs = {
+            "source": "PSA Census" if population else "PSA Full Year Poverty Statistics",
+            "source_table": data.get(f"{block}_source_table"),
+            "unit": "persons" if population else "percent",
+            "row_psgc_code": row["psgc_code"],
+            "observation_geography": geography,
+            "reference_period": year,
+            "block_status": status,
+            "missing": row[metric] is None,
+        }
+        observations.append(obs)
+        if population:
+            obs.update(
+                observation_level=data.get("population_geography_level"),
+                observation_psgc_code=data.get("population_psgc_code"),
+                reference_date=data.get("population_reference_date"),
+                census=data.get("population_census"),
+            )
+        else:
+            obs["denominator"] = "families"
+    return observations
+
+
+def _demographic_issues(metric: str, rows: list[dict], observations: list[dict]) -> list[str]:
+    issues = []
+    unknown = []
+    for row, obs in zip(rows, observations):
+        year = str(obs["reference_period"])
+        if not year.isdigit() or len(year) != 4 or year == "0000":
+            unknown.append(row["location"])
+        status = obs["block_status"]
+        if obs["missing"] or status != DATA_STATUS_SUCCESS:
+            issues.append("a requested observation is missing or its block did not succeed")
+        if not _label(obs["source_table"]):
+            issues.append("PSA source table is unknown")
+        if metric == "population":
+            if not _label(obs["census"]):
+                issues.append("census is unknown")
+            if not _census_matches(row, obs):
+                issues.append("census geography does not match the row")
+            try:
+                reference = date.fromisoformat(obs["reference_date"] or "")
+                if str(reference.year) != year:
+                    issues.append("census date disagrees with the reported year")
+            except (ValueError, TypeError):
+                issues.append("census reference date is unknown")
+        elif row["level"] not in ("province", "region") or (
+            _label(obs["observation_geography"]) != _label(row["resolved_name"])
+        ):
+            issues.append("province or region context cannot establish a local poverty rate")
+
+    if unknown:
+        issues.append("vintage is unknown for " + ", ".join(unknown))
+    years = {str(o["reference_period"]) for o in observations if o["reference_period"] is not None}
+    if len(years) > 1:
+        issues.append(f"vintage differs across locations: {sorted(years)}")
+    areas = [_label(o["observation_geography"]) for o in observations]
+    if metric == "population" and all(row["level"] == "city" for row in rows):
+        areas = [_city_label(area) for area in areas]
+    codes = [
+        _label(o.get("observation_psgc_code"))
+        for o in observations
+        if o.get("observation_psgc_code")
+    ]
+    if not all(areas) or len(set(areas)) != len(rows) or len(set(codes)) != len(codes):
+        issues.append("observation areas are shared or unknown")
+    for key in ("source_table", "reference_date", "census", "observation_level"):
+        if len({str(o.get(key)) for o in observations}) > 1:
+            issues.append(f"{key} differs across locations")
+    return [f"{metric}: {issue}." for issue in dict.fromkeys(issues)]
 
 
 def _economic_receipt(metric: str, rows: list[dict], profiles: list) -> list[dict]:
@@ -218,6 +321,8 @@ async def compare_areas(
     agent does not have to call the profile tool once per place and merge the
     results itself. locations needs 2 to 5 entries. metrics, when given, must
     come from a fixed allowlist of eight names, and it defaults to all eight.
+    population_year and poverty_year alone are reference metadata. A year
+    does not establish that a city statistic exists or is comparable.
     format is "json" or "csv". "csv" adds a CSV string under `export`.
     Examples:
 
@@ -241,9 +346,9 @@ async def compare_areas(
         format: "json" (default) or "csv".
 
     Returns: rows (one per place, with resolved_name, psgc_code, level, and
-    one column per metric), comparison_receipt (economic observations by metric in
-    row order), the effective metrics list, comparable, a blocks
-    dict per place, caveats, data_status, upstream_error, validation_error,
+    one column per metric), comparison_receipt (population, poverty and economic
+    observations by metric in row order), the effective metrics list, comparable,
+    a blocks dict per place, caveats, data_status, upstream_error, validation_error,
     source, source_url, license, disclaimer, data_retrieved_at. csv format
     also returns export, a CSV string with a header row.
     """
@@ -270,7 +375,6 @@ async def compare_areas(
     rows: list[dict] = []
     blocks: dict[str, object] = {}
     caveats: list[str] = []
-    vintages: dict[str, dict[str, object]] = {}
     resolved_count = 0
     had_exception = False
     unresolved_failed = 0
@@ -301,7 +405,6 @@ async def compare_areas(
         for metric in effective_metrics:
             row[metric] = _extract_metric(result, metric)
         rows.append(row)
-        vintages[location] = {metric: _vintage_value(result, metric) for metric in _VINTAGE_METRICS}
 
         if matched:
             resolved_count += 1
@@ -352,23 +455,16 @@ async def compare_areas(
     for metric in _VINTAGE_METRICS:
         if metric not in effective_metrics:
             continue
-        # Only resolved rows carry a real vintage to compare. A set drops
-        # None on its own, so a resolved row with an unknown vintage next
-        # to a dated row used to read as comparable. Flag it by name
-        # instead of letting it disappear.
-        present = [row["location"] for row in rows if row["resolved_name"] is not None]
-        known = [loc for loc in present if vintages.get(loc, {}).get(metric) is not None]
-        unknown = [loc for loc in present if vintages.get(loc, {}).get(metric) is None]
-        if known and unknown:
+        receipt[metric] = _demographic_receipt(metric, rows, gathered)
+        issues = _demographic_issues(metric, rows, receipt[metric])
+        if issues:
             comparable = False
-            caveats.append(
-                f"{metric} vintage is unknown for {', '.join(unknown)}, "
-                "so comparability cannot be confirmed"
-            )
-        years = {str(vintages[loc][metric]) for loc in known}
-        if len(years) > 1:
-            comparable = False
-            caveats.append(f"{metric} vintage differs across locations: {sorted(years)}")
+            caveats.extend(issues)
+
+    if set(effective_metrics) <= {"population_year", "poverty_year"}:
+        caveats.append(
+            "Years are reference metadata only. They do not establish a comparable city statistic."
+        )
 
     levels = {row["level"] for row in rows if row["level"] is not None}
     if len(levels) > 1:
@@ -397,11 +493,6 @@ async def compare_areas(
             "one or more requested metrics come from a block that failed upstream: "
             + ", ".join(sorted(degraded_blocks))
         )
-        for metric in _VINTAGE_METRICS:
-            if metric in effective_metrics and any(
-                row[metric] is None and row["resolved_name"] is not None for row in rows
-            ):
-                comparable = False
 
     # An unmatched place with no failed block behind it is a caller mistake,
     # not an outage: no exception, no failed resolve block, no degraded
