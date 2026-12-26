@@ -129,6 +129,18 @@ per 100,000 residents.
 - "How does Zamboanga's employment rate compare to Cagayan de Oro's?" `compare_areas`
 - "Export a five-city comparison as a CSV file." `compare_areas`
 
+For `population` and `poverty_incidence_pct`, check `comparison_receipt` in row
+order alongside the JSON or CSV. It shows the PSA observation area, source
+table, reference period, block status and missing values. Census entries
+also include the observation PSGC when available, level and reference date.
+A successful request can still have `comparable: false`, for example when
+two cities share one province's poverty incidence among families. The
+profile uses PSA Full Year Poverty Statistics for the province or region.
+It does not query the separate [city and municipal small area estimates](https://psa.gov.ph/statistics/poverty-sae).
+
+Requests for only `population_year` or `poverty_year` return reference metadata.
+The years alone cannot establish city-level coverage or comparability of the underlying values.
+
 ### Check hazards near a place
 
 - "Any earthquakes near Legazpi in the last day?" `get_latest_earthquakes`

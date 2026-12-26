@@ -92,14 +92,27 @@ def _clean_no_match(name: str) -> dict:
 
 @pytest.mark.asyncio
 async def test_compare_two_locations_returns_rows_and_comparable_true(monkeypatch):
+    # Compare the actual province rows for both indicators.
     by_location = {
-        "Cebu City": _profile(name="Cebu City"),
-        "Davao City": _profile(name="Davao City", psgc_code="112402000"),
+        "Cebu": _profile(name="Cebu", psgc_code="0702200000", level="province"),
+        "Leyte": _profile(name="Leyte", psgc_code="0803700000", level="province"),
     }
+    for name, profile in by_location.items():
+        profile["blocks"].update(population="success", poverty="success")
+        profile["demographics"].update(
+            population_geography=name,
+            population_geography_level="province",
+            population_psgc_code=profile["resolved"]["psgc_code"],
+            population_reference_date="2024-07-01",
+            population_census="2024 Census of Population",
+            population_source_table="https://example.test/census.px",
+            poverty_area=name,
+            poverty_source_table="https://example.test/poverty.px",
+        )
     _install(monkeypatch, by_location)
 
     out = await compare.compare_areas(
-        ["Cebu City", "Davao City"], metrics=["population", "poverty_incidence_pct"]
+        ["Cebu", "Leyte"], metrics=["population", "poverty_incidence_pct"]
     )
 
     assert out["data_status"] == "success"
@@ -109,8 +122,8 @@ async def test_compare_two_locations_returns_rows_and_comparable_true(monkeypatc
     assert out["metrics"] == ["population", "poverty_incidence_pct"]
     assert len(out["rows"]) == 2
     row = out["rows"][0]
-    assert row["location"] == "Cebu City"
-    assert row["resolved_name"] == "Cebu City"
+    assert row["location"] == "Cebu"
+    assert row["resolved_name"] == "Cebu"
     assert row["population"] == 964000
     assert row["poverty_incidence_pct"] == pytest.approx(8.2)
     assert "export" not in out
@@ -291,6 +304,15 @@ async def test_compare_a_healthy_block_the_caller_did_not_ask_for_does_not_degra
     cebu["blocks"] = {"resolve": "success", "population": "success", "hazard": "unavailable"}
     davao = _profile(name="Davao City", psgc_code="112402000")
     davao["blocks"] = {"resolve": "success", "population": "success", "hazard": "unavailable"}
+    for profile, code in [(cebu, "0730600000"), (davao, "1130700000")]:
+        profile["demographics"].update(
+            population_geography=profile["resolved"]["name"],
+            population_geography_level="highly_urbanized_city",
+            population_psgc_code=code,
+            population_reference_date="2024-07-01",
+            population_census="2024 Census of Population",
+            population_source_table="https://example.test/census.px",
+        )
     _install(monkeypatch, {"Cebu City": cebu, "Davao City": davao})
 
     result = await compare.compare_areas(["Cebu City", "Davao City"], metrics=["population"])
