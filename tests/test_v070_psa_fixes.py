@@ -768,3 +768,187 @@ async def test_labor_misaligned_labels_cannot_shift_codes(labor_table):
     assert out["unemployment_rate_pct"] is None
     assert out["underemployment_rate_pct"] is None
     assert out["caveats"]
+
+
+@pytest.fixture
+def cpi_areas(monkeypatch):
+    from copy import deepcopy
+
+    meta = deepcopy(CPI_QUERY_META)
+    geo = meta["variables"][0]
+    selected = []
+
+    async def discover(*args):
+        return "https://example.test/cpi.px", meta
+
+    async def post(url, query):
+        item = next(q for q in query["query"] if q["code"] == "Geolocation")
+        (code,) = item["selection"]["values"]
+        selected.append(code)
+        payload = deepcopy(CPI_2025_JAN_DATA)
+        payload["data"] = [
+            {"key": [code, "0", "1", "0"], "values": ["0" if code == "0" else "-1.5"]}
+        ]
+        return payload
+
+    monkeypatch.setitem(CACHES, "psa_prices", {})
+    monkeypatch.setattr(psa_module, "_pick_latest_table", discover)
+    monkeypatch.setattr(psa_module, "_post_json_or_raise", post)
+
+    def install(labels, codes=None):
+        if codes is None:
+            codes = [str(i) for i in range(len(labels))]
+        geo.update(values=codes, valueTexts=labels)
+        return selected
+
+    return install
+
+
+@pytest.mark.parametrize(
+    "area,labels,status",
+    [
+        (None, ["..National Capital Region (NCR)"], "unavailable"),
+        (None, ["Areas Outside the Philippines"], "unavailable"),
+        ("Philippines", ["Philippines excluding NCR"], "unavailable"),
+        (None, ["Philippines", "PHILIPPINES"], "unavailable"),
+        ("Davao", ["..Region XI (Davao Region)", "....Davao del Sur"], "invalid_request"),
+        ("Davao", ["....Davao del Sur", "..Region XI (Davao Region)"], "invalid_request"),
+        ("NCR", ["..NCR Second District"], "invalid_request"),
+        ("Cebu", ["Cebu", "..CEBU"], "invalid_request"),
+        ("Unknown", ["PHILIPPINES"], "invalid_request"),
+    ],
+)
+async def test_inflation_unresolved_geography_through_mcp(cpi_areas, area, labels, status):
+    from fastmcp import Client
+
+    from ph_civic_data_mcp.server import mcp
+
+    selected = cpi_areas(labels)
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "get_inflation_stats", {} if area is None else {"area": area}
+        )
+    out = result.structured_content
+    assert out["data_status"] == status
+    assert out["upstream_error"] is (status == "unavailable")
+    assert out["validation_error"] is (status == "invalid_request")
+    assert out["headline_inflation_pct"] is None
+    assert out["reference_period"] is None
+    assert out["caveats"]
+    assert not selected
+    assert not CACHES["psa_prices"]
+
+
+@pytest.mark.parametrize(
+    "area,index",
+    [
+        (None, 1),
+        (" Philippines ", 1),
+        ("NCR", 2),
+        ("Metro Manila", 2),
+        ("car", 3),
+        ("BARMM", 4),
+        ("Cebu", 5),
+        ("Region I", 7),
+        ("IV-B", 8),
+        ("Region IV-A", 9),
+        ("NCR Second District", 0),
+    ],
+)
+async def test_inflation_selects_the_intended_code(cpi_areas, area, index):
+    labels = [
+        "....NCR Second District",
+        "PHILIPPINES",
+        "..National Capital Region (NCR)",
+        "..Cordillera Administrative Region",
+        "..Bangsamoro Autonomous Region in Muslim Mindanao",
+        "....Cebu",
+        "....Cebu City",
+        "..Region I (Ilocos Region)",
+        "..MIMAROPA Region",
+        "..Region IV-A (CALABARZON)",
+    ]
+    selected = cpi_areas(labels)
+    out = await psa_module.get_inflation_stats(area)
+    assert out["data_status"] == "success"
+    assert out["area"] == labels[index].strip(" .")
+    assert out["headline_inflation_pct"] == (0.0 if index == 0 else -1.5)
+    assert out["reference_period"] == "2026 Jan"
+    assert await psa_module.get_inflation_stats(area) == out
+    assert selected == [str(index)]
+
+
+@pytest.mark.parametrize("codes", [["0"], ["0", "0"]])
+async def test_inflation_malformed_geography_is_an_upstream_failure(cpi_areas, codes):
+    selected = cpi_areas(["PHILIPPINES", "Cebu"], codes)
+    out = await psa_module.get_inflation_stats("Cebu")
+    assert out["data_status"] == "unavailable"
+    assert out["upstream_error"] is True
+    assert not selected
+    assert not CACHES["psa_prices"]
+
+
+async def test_inflation_national_zero_through_mcp(cpi_areas):
+    from fastmcp import Client
+
+    from ph_civic_data_mcp.server import mcp
+
+    selected = cpi_areas(["PHILIPPINES", "..National Capital Region (NCR)"])
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_inflation_stats", {})
+    assert result.structured_content["headline_inflation_pct"] == 0.0
+    assert result.structured_content["area"] == "PHILIPPINES"
+    assert selected == ["0"]
+
+
+@pytest.mark.parametrize("area", ["", "  "])
+async def test_inflation_empty_area_is_invalid_before_discovery(monkeypatch, area):
+    async def unexpected(*args):
+        pytest.fail("blank input should not query PSA")
+
+    monkeypatch.setattr(psa_module, "_pick_latest_table", unexpected)
+    out = await psa_module.get_inflation_stats(area)
+    assert out["data_status"] == "invalid_request"
+    assert out["validation_error"] and not out["upstream_error"]
+
+
+@pytest.mark.parametrize(
+    "area,labels",
+    [
+        ("IV-A", ["....Laguna (CALABARZON)"]),
+        ("Region IV-B", ["....Palawan (MIMAROPA)"]),
+        ("CALABARZON", ["....Laguna, Region IV-A (CALABARZON)"]),
+        ("Region XI", ["....Davao del Sur, Region XI"]),
+        ("NCR", ["NCR", "..National Capital Region (NCR)"]),
+        ("CAR", ["..Cordillera Administrative Region", "CAR"]),
+        ("BARMM", ["BARMM", "..Bangsamoro Autonomous Region in Muslim Mindanao (BARMM)"]),
+        ("IV-A", ["IV-A", "..Region IV-A (CALABARZON)"]),
+        ("MIMAROPA Region", ["..Region IV-B (MIMAROPA)", "MIMAROPA Region"]),
+        ("Region I", ["Region I", "..Region I (Ilocos Region)"]),
+    ],
+)
+async def test_inflation_region_alias_requires_one_region(cpi_areas, area, labels):
+    selected = cpi_areas(labels)
+    out = await psa_module.get_inflation_stats(area)
+    assert out["data_status"] == "invalid_request"
+    assert out["headline_inflation_pct"] is None
+    assert not selected
+
+
+@pytest.mark.parametrize(
+    "area,label",
+    [
+        ("Region NCR", "National Capital Region (NCR)"),
+        ("NIR", "Negros Island Region (NIR)"),
+        ("Region CAR", "Cordillera Administrative Region (CAR)"),
+        ("Region BARMM", "Bangsamoro Autonomous Region in Muslim Mindanao (BARMM)"),
+        ("Region IV-B", "MIMAROPA Region"),
+        ("IV-A", "Region IV-A (CALABARZON)"),
+        ("Region VIII", "Region VIII (Eastern Visayas)"),
+    ],
+)
+async def test_inflation_region_alias_skips_subordinates(cpi_areas, area, label):
+    selected = cpi_areas(["....District in " + label, ".." + label])
+    out = await psa_module.get_inflation_stats(area)
+    assert out["area"] == label
+    assert selected == ["1"]
