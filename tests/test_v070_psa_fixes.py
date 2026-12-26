@@ -679,3 +679,92 @@ async def test_inflation_unknown_area_is_a_caller_mistake_not_an_outage(monkeypa
     assert result["upstream_error"] is False
     assert result["headline_inflation_pct"] is None
     assert len(CACHES["psa_prices"]) == 0
+
+
+@pytest.fixture
+def labor_table(monkeypatch):
+    from copy import deepcopy
+
+    meta = deepcopy(LABOR_META)
+    payload = deepcopy(LABOR_QUERY_DATA)
+
+    async def discover(*args):
+        return "https://example.test/lfs.px", meta
+
+    async def query(url, body):
+        return payload
+
+    monkeypatch.setitem(CACHES, "psa_labor", {})
+    monkeypatch.setattr(psa_module, "_pick_latest_table", discover)
+    monkeypatch.setattr(psa_module, "_post_json_or_raise", query)
+    return meta["variables"][1], meta["variables"][3], payload
+
+
+@pytest.mark.parametrize("first", [2, 3])
+async def test_labor_reordered_rates_through_mcp(labor_table, first):
+    from fastmcp import Client
+
+    from ph_civic_data_mcp.server import mcp
+
+    rates, _, _ = labor_table
+    for key in ("values", "valueTexts"):
+        rates[key].insert(0, rates[key].pop(first))
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_labor_stats", {"region": "Cebu"})
+    out = result.structured_content
+    assert out["area"] == "Philippines"
+    assert any("national" in c for c in out["caveats"])
+    assert out["data_status"] == "success"
+    assert out["labor_force_participation_rate_pct"] == 65.0
+    assert out["employment_rate_pct"] == 94.0
+    assert out["unemployment_rate_pct"] == 6.0
+    assert out["underemployment_rate_pct"] == 12.0
+
+
+@pytest.mark.parametrize("case", ["missing", "near_match", "duplicate", "shared_code"])
+async def test_labor_unidentified_rate_is_null(labor_table, case):
+    rates, _, _ = labor_table
+    if case == "missing":
+        for key in ("values", "valueTexts"):
+            rates[key].pop(1)
+    elif case == "near_match":
+        rates["valueTexts"][1] = "Employment Rate Change"
+    elif case == "duplicate":
+        rates["values"].append("4")
+        rates["valueTexts"].append(" EMPLOYMENT  RATE ")
+    else:
+        rates["values"][1] = "2"
+    out = await psa_module.get_labor_stats()
+    assert out["employment_rate_pct"] is None
+    assert out["unemployment_rate_pct"] == (None if case == "shared_code" else 6.0)
+    assert out["underemployment_rate_pct"] == 12.0
+    assert any("Employment Rate" in c for c in out["caveats"])
+
+
+@pytest.mark.parametrize("cell,expected", [("0", 0.0), ("..", None)])
+async def test_labor_annual_cell_does_not_borrow_monthly_value(labor_table, cell, expected):
+    rates, months, payload = labor_table
+    rates["valueTexts"][1] = " EMPLOYMENT  RATE "
+    months["values"].append("1")
+    months["valueTexts"].append("Annual")
+    payload["data"].extend(
+        [
+            {"key": ["0", "1", "1", "0"], "values": [cell]},
+            {"key": ["0", "1", "2", "0"], "values": ["7.0"]},
+        ]
+    )
+    out = await psa_module.get_labor_stats()
+    assert out["reference_period"] == "2026 Annual"
+    assert out["employment_rate_pct"] == expected
+    assert out["unemployment_rate_pct"] == 7.0
+    assert out["underemployment_rate_pct"] is None
+
+
+async def test_labor_misaligned_labels_cannot_shift_codes(labor_table):
+    rates, _, _ = labor_table
+    rates["valueTexts"].pop(1)
+    out = await psa_module.get_labor_stats()
+    assert out["employment_rate_pct"] is None
+    assert out["unemployment_rate_pct"] is None
+    assert out["underemployment_rate_pct"] is None
+    assert out["caveats"]

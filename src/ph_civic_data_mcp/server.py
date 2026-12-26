@@ -62,7 +62,8 @@ SOURCE_CATALOG: list[dict] = [
             "(reference date 2024-07-01), with 2010, 2015 and 2020 by year. "
             "Poverty: 2023. "
             "CPI/inflation: latest published month (lagged). Labor Force "
-            "Survey: latest published quarter. Health (1D): per-indicator."
+            "Survey: monthly, annual summary preferred within the latest available year. "
+            "Health (1D): per-indicator."
         ),
         "cache_ttl_seconds": 86400,
         "license": "PSA Open Data terms",

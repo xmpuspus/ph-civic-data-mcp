@@ -1712,7 +1712,9 @@ async def get_labor_stats(region: str | None = None) -> dict:
     """Key labor-force indicators from the PSA Labor Force Survey.
 
     Returns labor-force participation, employment, unemployment, and
-    underemployment rates for the latest published reference period. The PSA
+    underemployment rates from the monthly series. In the newest year with
+    data, an annual summary takes precedence over individual months. A
+    missing or ambiguous indicator label yields null with a caveat. The PSA
     key-indicator series is national only. Passing `region` does not filter
     the figure. It only adds an explanatory caveat, because this table has
     no regional breakdown. Examples:
@@ -1841,16 +1843,30 @@ async def get_labor_stats(region: str | None = None) -> dict:
         best_month = max(grid.keys(), key=_month_rank)
         rates = grid[best_month]
 
-        def _rate(*needles: str) -> float | None:
-            code = _match_value(meta, "Rates", *needles)
-            return rates.get(code) if code else None
+        # "Employment Rate" is also a substring of two other LFS indicators.
+        # Match the whole label and require a one-to-one mapping to a code.
+        labels = [
+            " ".join(t.casefold().split()) if isinstance(t, str) else ""
+            for t in rates_var.get("valueTexts") or []
+        ]
+
+        def _rate(label: str) -> float | None:
+            target = label.casefold()
+            index = labels.index(target) if labels.count(target) == 1 else None
+            code = (
+                rate_codes[index] if index is not None and len(labels) == len(rate_codes) else None
+            )
+            if isinstance(code, str) and code.strip() and rate_codes.count(code) == 1:
+                return rates.get(code)
+            caveats.append(f"PSA LFS: missing or ambiguous label or code for {label}.")
+            return None
 
         stats = LaborStats(
             area="Philippines",
-            labor_force_participation_rate_pct=_rate("labor force participation"),
-            employment_rate_pct=_rate("employment rate"),
-            unemployment_rate_pct=_rate("unemployment rate"),
-            underemployment_rate_pct=_rate("underemployment rate"),
+            labor_force_participation_rate_pct=_rate("Labor Force Participation Rate"),
+            employment_rate_pct=_rate("Employment Rate"),
+            unemployment_rate_pct=_rate("Unemployment Rate"),
+            underemployment_rate_pct=_rate("Underemployment Rate"),
             reference_period=(
                 f"{_value_text(meta, 'Year', year_code)} {_value_text(meta, 'Month', best_month)}"
             ),

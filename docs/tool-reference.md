@@ -192,7 +192,10 @@ a failure.
 
 ### get_labor_stats
 
-Labor Force Survey key rates, latest published quarter.
+The [PSA Labor Force Survey rates table](https://openstat.psa.gov.ph/PXWeb/pxweb/en/DB/DB__1B__LFS/?tablelist=true)
+updates monthly. Within the newest year with data, the tool prefers an
+annual summary when available. Otherwise it uses the latest available month.
+Check `reference_period` before comparing figures.
 
 ```python
 get_labor_stats(region: str | None = None) -> dict
@@ -200,7 +203,9 @@ get_labor_stats(region: str | None = None) -> dict
 
 Returns: labor-force participation, employment, unemployment, and
 underemployment rates, plus `reference_period`. The series is national
-only. A `region` argument adds a note field instead of filtering.
+only. A `region` argument adds a caveat. A missing or ambiguous indicator
+label or code leaves that rate null with a caveat. Unpublished cells stay
+null and published zeros stay zero.
 
 On failure: an outage sets `upstream_error: true`. The server never caches
 a failure.
