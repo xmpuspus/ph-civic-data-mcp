@@ -4,6 +4,38 @@ All notable changes to `ph-civic-data-mcp` are recorded here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - Unreleased
+
+### Added
+
+- Economic comparison receipts name each observation's source, geography,
+  reference period, and missing-data status. Shared national employment
+  data and regional inflation are not presented as city-level comparisons.
+
+### Fixed
+
+- MODIS vegetation queries split long date ranges into bounded requests,
+  preserve successful partial results, and do not cache incomplete ranges.
+  The documentation separates Terra's observation cutoff from publication
+  of archived products.
+- Flood forecasts with no usable discharge values are indeterminate rather
+  than normal empty results.
+- Area profiles report the geography of the inflation observation.
+- Freshness metadata distinguishes check time and configured cache TTLs
+  from observation time and actual entry ages.
+
+### Changed
+
+- FastMCP's minimum is now 4.2.7, and httpx2 is declared explicitly.
+- Release workflows include stronger package-provenance and installed
+  dependency-closure checks.
+
+### Known limitations
+
+- The December 21 scheduled live check failed on IBTrACS, COMELEC, and the
+  Official Gazette. Offline CI and package builds pass independently; this
+  does not establish availability of those upstream sources.
+
 ## [0.8.0] - 2026-09-04
 
 `v0.8.0` adds six sources and seven tools, which takes the surface from 34
