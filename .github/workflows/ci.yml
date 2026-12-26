@@ -113,6 +113,48 @@ jobs:
           print(wheel, "carries", len(names), "entries")
           PY
 
+      - name: Smoke the built wheel before release
+        env:
+          UV_PYTHON: "3.12"
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/civic-wheel-smoke
+        run: |
+          uv python install 3.12
+          uv sync --locked --no-install-project
+          uv pip install --no-deps --no-index --python "$UV_PROJECT_ENVIRONMENT/bin/python" dist/*.whl
+          export EXPECTED_VERSION="$(python -c 'import json; print(json.load(open("manifest.json"))["version"])')"
+          cd "$RUNNER_TEMP"
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I - <<'PY'
+          import asyncio
+          import importlib.metadata
+          import os
+          import sys
+          from pathlib import Path
+
+          import ph_civic_data_mcp
+          from fastmcp import Client
+          from fastmcp.client.transports import StdioTransport
+
+          expected = os.environ["EXPECTED_VERSION"]
+          assert importlib.metadata.version("ph-civic-data-mcp") == expected
+          assert ph_civic_data_mcp.__version__ == expected
+          assert Path(ph_civic_data_mcp.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+
+          async def main():
+              executable = Path(sys.executable).with_name("ph-civic-data-mcp")
+              assert executable.is_file(), executable
+              async with Client(StdioTransport(command=str(executable), args=[])) as client:
+                  tools = await client.list_tools()
+                  assert len(tools) == 41
+                  assert len(await client.list_prompts()) == 3
+                  assert len(await client.list_resources()) == 2
+                  result = await client.call_tool("get_data_freshness", {})
+                  assert result.structured_content["server_version"] == expected
+                  assert result.structured_content["tool_count"] == 41
+                  print("installed wheel:", expected, "41 tools")
+
+          asyncio.run(main())
+          PY
+
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: dist
