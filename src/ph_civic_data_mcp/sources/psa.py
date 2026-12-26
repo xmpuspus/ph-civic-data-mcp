@@ -1515,6 +1515,81 @@ _PERIOD_ORDER = [
 ]
 
 
+# Whole CPI region labels only. A district containing "NCR" cannot
+# substitute for the region, even when it is the only matching row.
+_CPI_REGIONS = {
+    "ncr": "national capital region",
+    "nir": "negros island region",
+    "car": "cordillera administrative region",
+    "barmm": "bangsamoro autonomous region in muslim mindanao",
+    "i": "ilocos region",
+    "ii": "cagayan valley",
+    "iii": "central luzon",
+    "iv-a": "calabarzon",
+    "iv-b": "mimaropa",
+    "v": "bicol region",
+    "vi": "western visayas",
+    "vii": "central visayas",
+    "viii": "eastern visayas",
+    "ix": "zamboanga peninsula",
+    "x": "northern mindanao",
+    "xi": "davao region",
+    "xii": "soccsksargen",
+    "xiii": "caraga",
+}
+
+
+def _cpi_region_labels(name: str) -> set[str] | None:
+    for short, full in _CPI_REGIONS.items():
+        forms = {
+            short,
+            full,
+            f"region {short}",
+            f"region {short} ({full})",
+            f"{full} ({short})",
+            f"{short} ({full})",
+        }
+        if short == "ncr":
+            forms.add("metro manila")
+        elif short == "iv-b":
+            forms.update({"mimaropa region", "region iv-b (mimaropa region)"})
+        if name in forms:
+            return forms
+    return None
+
+
+def _cpi_geography(meta: dict, area: str | None) -> tuple[str, str] | None:
+    """Resolve one CPI row. A missing national row is a metadata failure."""
+    dimensions = [v for v in meta.get("variables", []) if v.get("code") == "Geolocation"]
+    if len(dimensions) != 1:
+        raise PSAUpstreamError("PSA CPI requires one Geolocation dimension")
+    geo = dimensions[0]
+    codes, labels = geo.get("values"), geo.get("valueTexts")
+    if (
+        not isinstance(codes, list)
+        or not isinstance(labels, list)
+        or not codes
+        or len(codes) != len(labels)
+        or any(not isinstance(c, str) or not c.strip() for c in codes)
+        or len(set(codes)) != len(codes)
+        or any(not isinstance(t, str) or not t.strip(" .") for t in labels)
+    ):
+        raise PSAUpstreamError("PSA CPI geographic dimension is missing or malformed")
+
+    rows = [(code, text.strip(" .")) for code, text in zip(codes, labels)]
+    name = "philippines" if area is None else area.strip().strip(" .").casefold()
+    # An exact acronym and an expanded name can be two different rows.
+    # Count both before accepting either. Non-region labels retain exact priority.
+    forms = _cpi_region_labels(name)
+    targets = forms or {name}
+    matches = [row for row in rows if row[1].casefold() in targets]
+    if name == "philippines" and len(matches) != 1:
+        raise PSAUpstreamError("PSA CPI requires one unique Philippines row")
+    if not forms and not matches:
+        matches = [row for row in rows if _token_match(name, row[1].casefold())]
+    return matches[0] if len(matches) == 1 else None
+
+
 @mcp.tool(
     title="Philippine consumer-price inflation",
     tags={"economy", "inflation", "openstat", "philippines", "psa"},
@@ -1538,16 +1613,30 @@ async def get_inflation_stats(area: str | None = None) -> dict:
       get_inflation_stats()             national headline inflation, latest month
       get_inflation_stats(area="NCR")   one region
 
-    On failure: every failure, including an area name PSA does not list,
-    sets data_status "unavailable" and upstream_error true, with the real
-    error or a not-found message in caveats. validation_error stays false in
-    every case, because a bad area name is treated as an outage here, not a
-    caller mistake.
+    On failure: an unknown or ambiguous area returns "invalid_request".
+    Missing or ambiguous national coverage for a national request, malformed
+    metadata and upstream failures return "unavailable" with upstream_error true.
 
     Args:
         area: Region or "Philippines". None returns the national figure.
               For example "NCR", "Region VII", "Davao Region".
     """
+
+    def _invalid_area(message: str) -> dict:
+        return failure_result(
+            "PSA",
+            f"{PSA_API_BASE}/DB/2M/PI/CPI/",
+            message,
+            license=PSA_LICENSE,
+            validation_error=True,
+            area=area,
+            headline_inflation_pct=None,
+            reference_period=None,
+        )
+
+    if area is not None and not area.strip():
+        return _invalid_area("CPI area cannot be blank")
+
     key = cache_key({"tool": "inflation", "area": area})
     cache = CACHES["psa_prices"]
     if key in cache:
@@ -1578,19 +1667,13 @@ async def get_inflation_stats(area: str | None = None) -> dict:
         return _err("PSA CPI table discovery failed")
     table_url, meta = discovered
 
-    geo_hit = _find_geo_value(meta, area, "Geolocation")
+    try:
+        geo_hit = _cpi_geography(meta, area)
+    except PSAUpstreamError as exc:
+        return _err(str(exc))
     if geo_hit is None:
-        # A caller mistake, not an outage: PSA answered, the area name did not
-        # match its geographic dimension.
-        return failure_result(
-            "PSA",
-            f"{PSA_API_BASE}/DB/2M/PI/CPI/",
-            f"Area '{area}' not found in PSA CPI geographic dimension",
-            license=PSA_LICENSE,
-            validation_error=True,
-            area=area or "Philippines",
-            headline_inflation_pct=None,
-            reference_period=None,
+        return _invalid_area(
+            f"Area '{area}' not found or ambiguous in PSA CPI geographic dimension"
         )
     geo_val, geo_text = geo_hit
 
