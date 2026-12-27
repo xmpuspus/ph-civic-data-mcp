@@ -801,8 +801,11 @@ Returns: the latest `per_page` observations for the indicator, most recent
 first. Accepts a World Bank code (`NY.GDP.MKTP.CD`) or an alias (`gdp`,
 `poverty_ratio`, `inflation`).
 
-On failure: an unresolvable code or alias returns `validation_error: true`
-with no upstream call.
+A numeric row needs the requested `indicator.id` and either `countryiso3code`
+(PHL) or `country.id` (PH or PHL). Missing identity or conflicting country
+or series information makes the whole page `indeterminate`. No observations
+are returned or cached. An invalid code format returns `validation_error: true`
+before any upstream call.
 
 ### search_hdx_datasets
 

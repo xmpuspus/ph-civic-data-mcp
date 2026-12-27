@@ -20,6 +20,17 @@ def _wb_response(method: str, url: str, payload: object) -> httpx.Response:
     return httpx.Response(200, json=payload, request=httpx.Request(method, url))
 
 
+def _gdp_row(value=0):
+    return {
+        "countryiso3code": "PHL",
+        "country": {"id": "PH", "value": "Philippines"},
+        "indicator": {"id": "NY.GDP.MKTP.CD", "value": "GDP (current US$)"},
+        "date": "2024",
+        "value": value,
+        "unit": "USD",
+    }
+
+
 @pytest.fixture(autouse=True)
 def _clear_cache():
     CACHES["world_bank"].clear()
@@ -95,7 +106,7 @@ async def test_a_real_payload_caches_and_is_served_from_cache(monkeypatch):
             url,
             [
                 {"page": 1, "pages": 1, "total": 1},
-                [{"date": "2025", "value": 123.4, "indicator": {"value": "GDP"}}],
+                [{**_gdp_row(123.4), "date": "2025"}],
             ],
         )
 
@@ -136,7 +147,7 @@ async def test_a_non_numeric_row_is_skipped_and_named_in_a_caveat(monkeypatch):
                 {"page": 1, "pages": 1, "total": 2},
                 [
                     {"date": "2025", "value": "not-a-number", "indicator": {"value": "GDP"}},
-                    {"date": "2024", "value": 123.4, "indicator": {"value": "GDP"}},
+                    _gdp_row(123.4),
                 ],
             ],
         )
@@ -164,7 +175,7 @@ async def test_a_nan_value_is_skipped_and_named_in_a_caveat(monkeypatch):
                 {"page": 1, "pages": 1, "total": 2},
                 [
                     {"date": "2025", "value": "NaN", "indicator": {"value": "GDP"}},
-                    {"date": "2024", "value": 123.4, "indicator": {"value": "GDP"}},
+                    _gdp_row(123.4),
                 ],
             ],
         )
@@ -202,3 +213,87 @@ async def test_every_row_non_numeric_is_never_cached(monkeypatch):
     assert result["upstream_error"] is True
     assert result["observations"] == []
     assert len(CACHES["world_bank"]) == 0
+
+
+@pytest.mark.parametrize(
+    "changes,reason",
+    [
+        ({"countryiso3code": "IDN", "country": {"id": "ID", "value": "Indonesia"}}, "mismatch"),
+        ({"country": {"id": "ID"}}, "mismatch"),
+        ({"countryiso3code": "THA"}, "mismatch"),
+        ({"country": {"id": "PH", "value": "Thailand"}}, "mismatch"),
+        ({"indicator": {"id": "SP.POP.TOTL", "value": "Population"}}, "mismatch"),
+        ({"indicator": {"value": "GDP"}}, "missing"),
+        ({"countryiso3code": None, "country": {"value": "Philippines"}}, "missing"),
+        ({"indicator": None}, "missing"),
+        ({"countryiso3code": None, "country": None, "indicator": {"value": "GDP"}}, "missing"),
+    ],
+)
+async def test_unverified_world_bank_page_is_not_cached(monkeypatch, changes, reason):
+    bad = {**_gdp_row(37), **changes}
+    pages = [[bad], [_gdp_row(), bad], [bad, _gdp_row()], [_gdp_row()]]
+
+    async def fetch(client, method, url, **kwargs):
+        rows = pages.pop(0)
+        return _wb_response(method, url, [{"total": len(rows)}, rows])
+
+    monkeypatch.setattr(wb, "fetch_with_retry", fetch)
+    for _ in range(3):
+        out = await wb.get_world_bank_indicator("gdp")
+        assert out["observations"] == []
+        assert out["indicator_name"] is None
+        assert out["data_status"] == "indeterminate"
+        assert out["upstream_error"] and not out["validation_error"]
+        assert reason in " ".join(out["caveats"]).lower()
+        assert not CACHES["world_bank"]
+    recovered = await wb.get_world_bank_indicator("NY.GDP.MKTP.CD")
+    assert recovered["observations"] == [{"year": 2024, "value": 0.0, "unit": "USD"}]
+    assert await wb.get_world_bank_indicator("gdp") == recovered
+    assert not pages
+
+
+async def test_world_bank_identity_through_mcp(monkeypatch):
+    from fastmcp import Client
+
+    from ph_civic_data_mcp.server import mcp
+
+    async def fetch(client, method, url, **kwargs):
+        row = _gdp_row(12)
+        row["indicator"] = {"id": "SP.POP.TOTL", "value": "Population"}
+        return _wb_response(method, url, [{"total": 1}, [row]])
+
+    monkeypatch.setattr(wb, "fetch_with_retry", fetch)
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_world_bank_indicator", {"indicator": "gdp"})
+    out = result.structured_content
+    assert out["data_status"] == "indeterminate"
+    assert out["indicator_id"] == "NY.GDP.MKTP.CD"
+    assert not out["observations"] and not CACHES["world_bank"]
+
+
+@pytest.mark.parametrize("omit", ["country", "countryiso3code"])
+async def test_world_bank_single_country_code_and_skipped_name(monkeypatch, omit):
+    row = _gdp_row()
+    row.pop(omit)
+
+    async def fetch(client, method, url, **kwargs):
+        empty = {"indicator": {"value": "Unverified title"}, "value": None}
+        return _wb_response(method, url, [{"total": 2}, [empty, row]])
+
+    monkeypatch.setattr(wb, "fetch_with_retry", fetch)
+    out = await wb.get_world_bank_indicator("gdp")
+    assert out["indicator_name"] == "GDP (current US$)"
+    assert out["observations"] == [{"year": 2024, "value": 0.0, "unit": "USD"}]
+
+
+async def test_world_bank_explicit_series_and_negative_value(monkeypatch):
+    async def fetch(client, method, url, **kwargs):
+        row = _gdp_row(-2.5)
+        row.update(indicator={"id": "NY.GDP.MKTP.KD.ZG", "value": "GDP growth"}, unit="%")
+        return _wb_response(method, url, [{"total": 1}, [row]])
+
+    monkeypatch.setattr(wb, "fetch_with_retry", fetch)
+    out = await wb.get_world_bank_indicator("NY.GDP.MKTP.KD.ZG")
+    assert out["observations"] == [{"year": 2024, "value": -2.5, "unit": "%"}]
+    assert out["country_iso3"] == "PHL"
+    assert out["indicator_name"] == "GDP growth"
