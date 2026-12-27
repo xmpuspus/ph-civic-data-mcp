@@ -265,6 +265,7 @@ async def test_poverty_unknown_region_keeps_the_headline_key_and_is_invalid_requ
 async def test_poverty_no_matching_incidence_measure_is_indeterminate_not_a_guess(monkeypatch):
     """Falling back to measure_values[0] once published a standard error, or a
     population rate, as poverty_incidence_pct. No match must not guess."""
+    monkeypatch.setitem(CACHES, "psa_poverty", {})
     meta = {
         "variables": [
             {
@@ -307,6 +308,7 @@ async def test_subsistence_no_matching_incidence_measure_is_withheld_not_a_guess
     """Falling back to sub_mv[0] once published an unrelated measure, such as
     a food threshold amount, as subsistence_incidence_pct. No match must not
     guess, and the headline poverty figure must still publish."""
+    monkeypatch.setitem(CACHES, "psa_poverty", {})
     poverty_meta = {
         "variables": [
             {
@@ -952,3 +954,97 @@ async def test_inflation_region_alias_skips_subordinates(cpi_areas, area, label)
     out = await psa_module.get_inflation_stats(area)
     assert out["area"] == label
     assert selected == ["1"]
+
+
+@pytest.fixture
+def family_measures(monkeypatch):
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+
+    tables = {}
+    selections = []
+    for kind, template in [
+        ("poverty", POVERTY_SUCCESS_META),
+        ("subsistence", SUBSISTENCE_SUCCESS_META),
+    ]:
+        meta = deepcopy(template)
+        measure = meta["variables"][1]
+        label = measure["valueTexts"][0]
+        measure.update(
+            values=["precision", "population", "family"],
+            valueTexts=[
+                f"Standard Error of {label}",
+                f"{kind.title()} Incidence among Population (%)",
+                label + " (%)",
+            ],
+        )
+        tables[kind] = measure
+        monkeypatch.setattr(
+            psa_module,
+            f"_discover_{kind}_table",
+            AsyncMock(return_value=(f"https://example.test/{kind}.px", meta)),
+        )
+
+    async def post(url, query):
+        item = next(q for q in query["query"] if q["code"] == "Incidence")
+        (code,) = item["selection"]["values"]
+        selections.append(code)
+        value = {"precision": "1.2", "population": "20", "family": "0"}[code]
+        return {"data": [{"values": [value]}]}
+
+    monkeypatch.setattr(psa_module, "_post_json_or_raise", post)
+    monkeypatch.setitem(CACHES, "psa_poverty", {})
+    return tables, selections
+
+
+async def test_family_measure_precision_first_through_mcp(family_measures):
+    from fastmcp import Client
+
+    from ph_civic_data_mcp.server import mcp
+
+    _, selections = family_measures
+    async with Client(mcp) as client:
+        result = await client.call_tool("get_poverty_stats", {})
+    out = result.structured_content
+    assert out["poverty_incidence_pct"] == 0.0
+    assert out["subsistence_incidence_pct"] == 0.0
+    assert out["reference_year"] == 2023
+    assert out["region"] == "Philippines"
+    assert out["source_table"] == "https://example.test/poverty.px"
+    assert out["data_status"] == "success"
+    assert selections == ["family", "family"]
+
+
+@pytest.mark.parametrize("kind", ["poverty", "subsistence"])
+@pytest.mark.parametrize(
+    "case", ["missing", "duplicate", "shared_code", "misaligned", "wrong_unit", "malformed_labels"]
+)
+async def test_family_measure_no_substitution(family_measures, kind, case):
+    tables, selections = family_measures
+    codes = tables[kind]["values"]
+    labels = tables[kind]["valueTexts"]
+    if case == "missing":
+        labels[-1] = f"{kind.title()} Incidence among Households"
+    elif case == "duplicate":
+        labels[0] = f" {kind.upper()}  Incidence among Families "
+    elif case == "shared_code":
+        codes[1] = codes[-1]
+    elif case == "misaligned":
+        labels.pop(0)
+    elif case == "malformed_labels":
+        tables[kind]["valueTexts"] = 1
+    else:
+        labels[-1] = f"{kind.title()} Incidence among Families (in thousands)"
+    out = await psa_module.get_poverty_stats()
+    assert out["upstream_error"] is True
+    assert out["caveats"]
+    assert not CACHES["psa_poverty"]
+    if kind == "poverty":
+        assert out["data_status"] == "indeterminate"
+        assert out["poverty_incidence_pct"] is None
+        assert not selections
+    else:
+        assert out["data_status"] == "success"
+        assert out["poverty_incidence_pct"] == 0.0
+        assert out["subsistence_incidence_pct"] is None
+        assert selections == ["family"]
