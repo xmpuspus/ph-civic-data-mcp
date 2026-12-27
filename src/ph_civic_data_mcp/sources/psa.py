@@ -1017,6 +1017,23 @@ async def get_population_stats(
     return result
 
 
+def _family_incidence_code(kind: str, codes: list[str], labels: list[str]) -> str | None:
+    """Select a unique family percentage, never a similarly named precision statistic."""
+    if not isinstance(codes, list) or not isinstance(labels, list) or len(codes) != len(labels):
+        return None
+    target = f"{kind} incidence among families"
+    matches = [
+        code
+        for code, label in zip(codes, labels)
+        if isinstance(label, str)
+        and " ".join(label.casefold().split()) in (target, f"{target} (%)")
+    ]
+    if len(matches) != 1:
+        return None
+    code = matches[0]
+    return code if isinstance(code, str) and code.strip() and codes.count(code) == 1 else None
+
+
 @mcp.tool(
     title="Philippine poverty incidence",
     tags={"openstat", "philippines", "poverty", "psa"},
@@ -1031,10 +1048,10 @@ async def get_population_stats(
 async def get_poverty_stats(region: str | None = None) -> dict:
     """Poverty incidence from the PSA Full Year Poverty Statistics table.
 
-    PSA publishes this once a year, with a lag. As of 2026-09 the latest
-    published year is 2023. The tool discovers the current table live, so a
-    later release shows up without a code change. It also returns the
-    subsistence incidence when PSA publishes both tables for the same year. Examples:
+    Returns the percentage of families below the income poverty threshold.
+    The optional subsistence percentage uses the food threshold for the
+    same reference year. Both come from the full-year income tables.
+    Check reference_year for the year actually returned. Examples:
 
       get_poverty_stats()                 national poverty incidence, latest year
       get_poverty_stats(region="Bicol")   one region, PSA label
@@ -1108,21 +1125,16 @@ async def get_poverty_stats(region: str | None = None) -> dict:
     if not measure_values:
         # Indexing [0] here raised IndexError and killed the whole call.
         return _err("PSA poverty table declares no Incidence dimension; its schema changed.")
-    incidence_val = None
-    for val, txt in zip(measure_values, measure_texts):
-        if "poverty incidence" in txt.lower() and "famil" in txt.lower():
-            incidence_val = val
-            break
+    incidence_val = _family_incidence_code("poverty", measure_values, measure_texts)
     if incidence_val is None:
         # Falling back to measure_values[0] here once published a standard
         # error or a population rate as poverty_incidence_pct. No match
         # means the table schema changed; never guess which measure to use.
-        offered = ", ".join(repr(t) for t in measure_texts)
         return failure_result(
             "PSA",
             table_url,
-            "PSA poverty table offers no 'poverty incidence among families' "
-            f"measure. Measures found: {offered}.",
+            "PSA poverty table offers no unique 'poverty incidence among families' "
+            f"measure. Measures found: {measure_texts!r}.",
             data_status=DATA_STATUS_INDETERMINATE,
             license=PSA_LICENSE,
             region=geo_text,
@@ -1198,25 +1210,17 @@ async def get_poverty_stats(region: str | None = None) -> dict:
         sub_url, sub_meta = subsistence
         sub_geo = _find_geo_value(sub_meta, region, "Geolocation")
         sub_measure_code, sub_mv, sub_mt = _variable_values(sub_meta, "Incidence")
-        if sub_geo and sub_mv:
-            sub_incidence_val = None
-            for v, t in zip(sub_mv, sub_mt):
-                if "subsistence" in t.lower() and "famil" in t.lower():
-                    sub_incidence_val = v
-                    break
-        else:
-            sub_incidence_val = None
-        if sub_geo and sub_mv and sub_incidence_val is None:
+        sub_incidence_val = _family_incidence_code("subsistence", sub_mv, sub_mt)
+        if sub_geo and sub_incidence_val is None:
             # Falling back to sub_mv[0] here once published an unrelated
             # measure, such as a food threshold amount, as
             # subsistence_incidence_pct. No match means withhold the figure
             # rather than guess. The headline poverty figure still publishes.
-            offered = ", ".join(repr(t) for t in sub_mt)
             partial.append(
-                "PSA subsistence table offers no 'subsistence incidence among "
-                f"families' measure. Measures found: {offered}."
+                "PSA subsistence table offers no unique 'subsistence incidence among "
+                f"families' measure. Measures found: {sub_mt!r}."
             )
-        elif sub_geo and sub_mv and sub_incidence_val is not None:
+        elif sub_geo and sub_incidence_val is not None:
             sub_year_code, sub_yv, sub_yt = _variable_values(sub_meta, "Year")
             sub_year_val = sub_yv[-1] if sub_yv else "0"
             sub_year_int = _year_from_label(sub_yt[-1]) if sub_yt else None

@@ -163,17 +163,21 @@ On failure: an outage sets `upstream_error: true` and `data_status:
 
 ### get_poverty_stats
 
-Poverty and subsistence incidence. Latest vintage: 2023 Full Year.
+Full-year income poverty and subsistence incidence among families, in percent.
+The rates use the poverty and food thresholds respectively. Check
+`reference_year` for the period. The separate CBMS Multidimensional Poverty
+Index uses different measures.
 
 ```python
 get_poverty_stats(region: str | None = None) -> dict
 ```
 
 Returns: `poverty_incidence_pct`, `subsistence_incidence_pct`, `region`,
-`reference_year`, `source_url`.
+`reference_year`, `source_table`.
 
-On failure: an outage sets `upstream_error: true`. The server never caches
-a failure.
+If the family incidence measure is missing or ambiguous, the headline is
+indeterminate. A problem confined to the subsistence measure leaves the
+headline intact and adds a caveat. Neither result is cached.
 
 ### get_inflation_stats
 
