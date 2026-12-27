@@ -413,14 +413,15 @@ async def test_query_rejects_non_dict_selections(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_query_accepts_a_bare_string_value(monkeypatch):
-    _install(monkeypatch)
+async def test_query_accepts_a_bare_string_value(catalog_reply):
+    catalog_reply["data"] = catalog_reply["data"][:1]
     out = await cat.query_psa_dataset(
         DATASET,
         {"Major Island Group": "0", "Among Families/Population": "0", "Year": "2"},
     )
     assert not out.get("validation_error")
     assert out["requested_cells"] == 1
+    assert out["data_status"] == "success"
 
 
 @pytest.mark.asyncio
@@ -604,7 +605,14 @@ async def test_a_truncated_dimension_still_validates_every_code(monkeypatch):
     async def _fake(client, method, url, **kwargs):
         if method == "POST":
             posted["n"] += 1
-            return _resp(method, url, DATA)
+            return _resp(
+                method,
+                url,
+                {
+                    "columns": [{"code": "Area", "type": "d"}, {"code": "V", "type": "c"}],
+                    "data": [{"key": ["520"], "values": ["1"]}],
+                },
+            )
         return _resp(method, url, wide)
 
     monkeypatch.setattr(psa_module, "fetch_with_retry", _fake)
@@ -616,6 +624,7 @@ async def test_a_truncated_dimension_still_validates_every_code(monkeypatch):
     # A code past the display cap is real, so it must be accepted.
     ok = await cat.query_psa_dataset("1F/FY/wide.px", {"Area": ["520"]})
     assert not ok.get("validation_error"), ok.get("caveats")
+    assert ok["data_status"] == "success"
 
     # A code that does not exist is a caller mistake, never an upstream error.
     bad = await cat.query_psa_dataset("1F/FY/wide.px", {"Area": ["99999"]})
@@ -809,23 +818,21 @@ async def test_a_misaligned_row_is_reported_not_silently_truncated(monkeypatch):
 @pytest.mark.asyncio
 async def test_max_rows_ceiling_is_actually_enforced(monkeypatch):
     """MAX_ROWS_CEILING was never exercised: the fixture only had 2 rows."""
+    # Exercise the real output ceiling independently of the smaller query limit.
+    monkeypatch.setattr(cat, "MAX_CELLS", 6000)
+    codes = [str(i) for i in range(6000)]
+    meta = {"variables": [{"code": "Area", "values": codes, "valueTexts": codes}]}
     big = {
-        "columns": [
-            {"code": "Major Island Group", "type": "d"},
-            {"code": "Among Families/Population", "type": "d"},
-            {"code": "Year", "type": "d"},
-            {"code": "V", "type": "c"},
-        ],
-        "data": [{"key": ["0", "0", "2"], "values": ["1.0"]} for _ in range(6000)],
+        "columns": [{"code": "Area", "type": "d"}, {"code": "V", "type": "c"}],
+        "data": [{"key": [code], "values": ["1.0"]} for code in codes],
     }
 
     async def _fake(client, method, url, **kwargs):
-        if method == "POST":
-            return _resp(method, url, big)
-        return _resp(method, url, META)
+        return _resp(method, url, big if method == "POST" else meta)
 
     monkeypatch.setattr(psa_module, "fetch_with_retry", _fake)
-    out = await cat.query_psa_dataset(DATASET, FULL, max_rows=10**6)
+    out = await cat.query_psa_dataset(DATASET, {"Area": codes}, max_rows=10**6)
+    assert out["data_status"] == "success"
     assert out["row_count"] == cat.MAX_ROWS_CEILING
     assert out["total_rows_available"] == 6000
     assert out["truncated"] is True
@@ -956,6 +963,8 @@ async def test_a_wrong_typed_values_field_is_not_indexed_as_a_list(monkeypatch):
     monkeypatch.setattr(psa_module, "fetch_with_retry", _fake)
     out = await cat.query_psa_dataset(DATASET, FULL)
     assert out["rows"][0]["value"] is None, "must not read '1' out of the string '10.9'"
+    assert out["data_status"] == DATA_STATUS_INDETERMINATE
+    assert out["upstream_error"] is True
     assert any("key count" in c for c in out["caveats"]), out["caveats"]
 
 
@@ -973,7 +982,14 @@ async def test_the_reference_period_reads_chronologically(monkeypatch):
 
     async def _fake(client, method, url, **kwargs):
         if method == "POST":
-            return _resp(method, url, DATA)
+            return _resp(
+                method,
+                url,
+                {
+                    "columns": DATA["columns"],
+                    "data": [{"key": ["0", "0", year], "values": ["1"]} for year in ("0", "2")],
+                },
+            )
         return _resp(method, url, META)
 
     monkeypatch.setattr(psa_module, "fetch_with_retry", _fake)
@@ -1183,4 +1199,198 @@ async def test_an_empty_values_array_is_drift_not_a_psa_missing_marker(monkeypat
     monkeypatch.setattr(psa_module, "fetch_with_retry", _fake)
     out = await cat.query_psa_dataset(DATASET, FULL)
     assert out["rows"][0]["value"] is None
+    assert out["data_status"] == DATA_STATUS_INDETERMINATE
+    assert out["upstream_error"] is True
     assert any("key count" in c for c in out["caveats"]), out["caveats"]
+
+
+@pytest.fixture
+def catalog_reply(monkeypatch):
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+
+    payload = deepcopy(DATA)
+    monkeypatch.setattr(cat, "_dataset_meta", AsyncMock(return_value=META))
+    monkeypatch.setattr(cat, "_post_json_or_raise", AsyncMock(return_value=payload))
+    return payload
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "wrong_dimension",
+        "duplicate_dimension",
+        "missing_dimension",
+        "no_content",
+        "two_contents",
+        "unknown_type",
+        "bad_column",
+        "unknown_code",
+        "outside_selection",
+        "duplicate_key",
+        "extra_row",
+        "multiple_values",
+        "non_string_code",
+    ],
+)
+async def test_catalog_identity_failure(catalog_reply, case):
+    columns, rows = catalog_reply["columns"], catalog_reply["data"]
+    if case == "wrong_dimension":
+        columns[1]["code"] = "Other"
+    elif case == "duplicate_dimension":
+        columns[1]["code"] = "Year"
+    elif case == "missing_dimension":
+        columns.pop(0)
+        for row in rows:
+            row["key"].pop(0)
+    elif case == "no_content":
+        columns.pop()
+    elif case == "two_contents":
+        columns.append({"code": "Other", "type": "c"})
+    elif case == "unknown_type":
+        columns.append({"code": "Other", "type": "x"})
+    elif case == "bad_column":
+        columns.append(None)
+    elif case == "unknown_code":
+        rows[1]["key"][0] = "99"
+    elif case == "outside_selection":
+        rows[1]["key"][1] = "1"
+    elif case == "duplicate_key":
+        rows[1]["key"] = rows[0]["key"]
+    elif case == "extra_row":
+        rows.append({"key": ["1", "0", "2"], "values": ["3"]})
+    elif case == "multiple_values":
+        rows[1]["values"] = ["5", "7"]
+    else:
+        rows[1]["key"][0] = ["2"]
+    out = await cat.query_psa_dataset(DATASET, FULL, max_rows=1)
+    assert out["data_status"] == DATA_STATUS_INDETERMINATE
+    assert out["upstream_error"] and not out["validation_error"]
+    assert out["rows"] == [] and out["row_count"] == 0
+    assert out["caveats"]
+
+
+async def test_catalog_identity_through_mcp(catalog_reply):
+    from fastmcp import Client
+
+    from ph_civic_data_mcp.server import mcp
+
+    geo, measure, year, content = catalog_reply["columns"]
+    year["type"] = "t"
+    geo.pop("type")  # PXWeb defaults an omitted type to dimension.
+    catalog_reply["columns"] = [year, geo, measure, content]
+    catalog_reply["data"] = [
+        {"key": ["2", "0", "0"], "values": [0]},
+        {"key": ["2", "2", "0"], "values": [".."]},
+    ]
+    args = {"dataset_path": DATASET, "selections": FULL}
+    async with Client(mcp) as client:
+        out = (await client.call_tool("query_psa_dataset", args)).structured_content
+        assert out["data_status"] == "success"
+        assert out["rows"][0]["value"] == 0
+        assert out["rows"][1]["value"] is None
+        assert out["rows"][0]["labels"]["Year"] == "2023"
+        assert out["rows"][0]["labels"]["Major Island Group"] == "PHILIPPINES"
+        catalog_reply["data"][1]["key"][2] = "1"
+        bad = (await client.call_tool("query_psa_dataset", args)).structured_content
+        assert bad["data_status"] == DATA_STATUS_INDETERMINATE
+        assert bad["rows"] == []
+
+
+@pytest.fixture
+def content_query(monkeypatch):
+    """Reduced SCB PXWeb API 1.0 §4.3 metadata. The §4.5-style reply is synthetic."""
+    from unittest.mock import AsyncMock
+
+    selections = {
+        "Fodelseland": ["010"],
+        "Alder": ["15"],
+        "ContentsCode": ["BE0401M2"],
+        "Tid": ["2010"],
+    }
+    meta = {
+        "variables": [
+            {"code": code, "values": list(values), "valueTexts": [label]}
+            for (code, values), label in zip(
+                selections.items(), ["Sweden", "15 years", "Births", "2010"]
+            )
+        ]
+    }
+    payload = {
+        "columns": [
+            {"code": "Tid", "type": "t"},
+            {"code": "BE0401M2", "type": "c"},
+            {"code": "Alder"},
+            {"code": "Fodelseland", "type": "d"},
+        ],
+        "data": [{"key": ["2010", "15", "010"], "values": [0]}],
+    }
+    monkeypatch.setattr(cat, "_dataset_meta", AsyncMock(return_value=meta))
+    monkeypatch.setattr(cat, "_post_json_or_raise", AsyncMock(return_value=payload))
+    return selections, meta, payload
+
+
+async def test_explicit_content_column_through_mcp(content_query):
+    from fastmcp import Client
+
+    from ph_civic_data_mcp.server import mcp
+
+    selections, _, _ = content_query
+    async with Client(mcp) as client:
+        result = await client.call_tool(
+            "query_psa_dataset",
+            {
+                "dataset_path": "1F/FY/example.px",
+                "selections": selections,
+            },
+        )
+    out = result.structured_content
+    assert out["data_status"] == "success"
+    assert out["requested_cells"] == out["row_count"] == 1
+    assert out["rows"][0]["keys"] == {
+        "Tid": "2010",
+        "Fodelseland": "010",
+        "Alder": "15",
+        "ContentsCode": "BE0401M2",
+    }
+    assert out["rows"][0]["labels"]["ContentsCode"] == "Births"
+    assert out["rows"][0]["value"] == 0
+
+
+@pytest.mark.parametrize(
+    "case", ["wrong", "label_only", "multiple", "missing_series", "wrong_dimension"]
+)
+async def test_explicit_content_column_unverified(content_query, case):
+    selections, meta, payload = content_query
+    if case in ("multiple", "missing_series"):
+        meta["variables"][2]["values"].append("OTHER")
+        meta["variables"][2]["valueTexts"].append("Other")
+        selections["ContentsCode"].append("OTHER")
+        if case == "multiple":
+            payload["columns"].append({"code": "OTHER", "type": "c"})
+            payload["data"][0]["values"].append(9)
+    elif case == "wrong_dimension":
+        payload["columns"][2]["code"] = "Other"
+    else:
+        payload["columns"][1]["code"] = "Births" if case == "label_only" else "OTHER"
+    out = await cat.query_psa_dataset("1F/FY/example.px", selections)
+    assert out["data_status"] == DATA_STATUS_INDETERMINATE
+    assert out["upstream_error"] and out["rows"] == []
+    assert "ContentsCode" in " ".join(out["caveats"])
+
+
+async def test_explicit_content_as_key_dimension(content_query):
+    selections, meta, payload = content_query
+    selections["ContentsCode"].append("OTHER")
+    meta["variables"][2]["values"].append("OTHER")
+    meta["variables"][2]["valueTexts"].append("Other")
+    payload["columns"][1]["code"] = "Value"
+    payload["columns"].append({"code": "ContentsCode", "type": "d"})
+    payload["data"][0]["key"].append("BE0401M2")
+    payload["data"].append({"key": ["2010", "15", "010", "OTHER"], "values": [".."]})
+    out = await cat.query_psa_dataset("1F/FY/example.px", selections)
+    assert out["data_status"] == "success"
+    assert [(r["keys"]["ContentsCode"], r["value"]) for r in out["rows"]] == [
+        ("BE0401M2", 0),
+        ("OTHER", None),
+    ]

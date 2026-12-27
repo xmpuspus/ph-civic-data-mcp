@@ -34,7 +34,6 @@ from ph_civic_data_mcp.sources.psa import (
     PSAUpstreamError,
     _browse,
     _get_json_or_raise,
-    _key_columns,
     _now,
     _post_json_or_raise,
     _to_float,
@@ -731,6 +730,40 @@ def _reference_period(dims: list[dict], resolved: dict[str, list[str]]) -> str |
     return "; ".join(parts)
 
 
+def _query_columns(
+    raw: object, resolved: dict[str, list[str]]
+) -> tuple[list[str], str | None] | None:
+    """PXWeb keys follow response dimension order. This tool exposes one scalar per key."""
+    if not isinstance(raw, list) or len(raw) not in (len(resolved), len(resolved) + 1):
+        return None
+    dimensions = []
+    contents = []
+    for column in raw:
+        if not isinstance(column, dict):
+            return None
+        code = column.get("code")
+        if not isinstance(code, str) or not code:
+            return None
+        kind = column.get("type", "d")  # PXWeb defaults an omitted type to dimension.
+        if kind in ("d", "t"):
+            dimensions.append(code)
+        elif kind == "c":
+            contents.append(code)
+        else:
+            return None
+    if len(contents) != 1 or len(set(dimensions)) != len(dimensions):
+        return None
+    if set(dimensions) == resolved.keys():
+        return dimensions, None
+    # PXWeb 1.0 §§4.3, 4.5: a series can appear in columns rather than key.
+    # Only restore a projected ContentsCode from an exact single-code match.
+    if resolved.get("ContentsCode") == contents and set(dimensions) == resolved.keys() - {
+        "ContentsCode"
+    }:
+        return dimensions, contents[0]
+    return None
+
+
 @mcp.tool(
     title="Query a PSA OpenSTAT dataset",
     tags={"psa", "openstat", "statistics", "query", "philippines"},
@@ -767,10 +800,12 @@ async def query_psa_dataset(
     On failure: a bad path, a bad max_rows, or a rejected selection (a
     missing dimension, an unknown code, or "all"/"*") sets validation_error
     true and data_status "invalid_request", before any request goes out. An
-    OpenSTAT outage sets upstream_error true and data_status "unavailable". A zero-row reply for
-    a nonzero selection, or a row whose key does not map to the declared
-    columns, sets data_status "indeterminate" and upstream_error true on a
-    real HTTP 200. All four cases return an empty rows list.
+    OpenSTAT outage sets upstream_error true and data_status "unavailable".
+    An empty reply, mismatched dimensions, duplicate or unrequested keys,
+    or multiple content values per key return "indeterminate" with no rows.
+    When ContentsCode is returned as a content column, query one series
+    at a time. Its column code must match the selected code exactly.
+    A partial set of valid keys returns those rows with "indeterminate".
 
     Args:
         dataset_path: Relative `.px` path, for example "1F/FY/0241F3DF013.px".
@@ -852,15 +887,11 @@ async def query_psa_dataset(
             row_count=0,
         )
 
-    if cells > 0 and not payload["data"]:
-        # PXWeb writes a missing cell as ".." inside a row. It never answers a
-        # nonzero selection with zero rows, so an empty array here is a
-        # degenerate reply, not a genuine empty result. Never cache this.
+    def _indeterminate(reason: str) -> dict:
         return failure_result(
             SOURCE_NAME,
             url,
-            f"PSA returned zero rows for a {cells}-cell selection. PXWeb writes "
-            "a missing cell as '..' inside a row, never as zero rows.",
+            reason,
             license=PSA_LICENSE,
             data_status=DATA_STATUS_INDETERMINATE,
             dataset_path=path,
@@ -868,18 +899,35 @@ async def query_psa_dataset(
             row_count=0,
         )
 
+    records = payload["data"]
+    if cells > 0 and not records:
+        return _indeterminate(
+            f"PSA returned zero rows for a {cells}-cell selection. PXWeb writes "
+            "a missing cell as '..' inside a row, never as zero rows."
+        )
+    if len(records) > cells:
+        return _indeterminate(f"PSA returned {len(records)} rows for only {cells} requested cells.")
+    layout = _query_columns(payload.get("columns"), resolved)
+    if layout is None:
+        reason = "Expected each requested key dimension once and one PXWeb content column."
+        if "ContentsCode" in resolved:
+            reason += " For ContentsCode outside the key, select one series matching the content column code."
+        return _indeterminate(reason)
+    columns, projected = layout
+
     # C. Labels come from every declared value, not from the display-capped
     # list, so a code past MAX_VALUES_LISTED still resolves to its label and
     # still contributes its reference period.
     label_lookup = {dim["code"]: dim["_all_labels"] for dim in dims}
-    columns = _key_columns(payload)
+    selected = {code: set(values) for code, values in resolved.items()}
+    seen: set[tuple[str, ...]] = set()
     rows: list[dict] = []
     misaligned = 0
     unparseable = 0
     malformed_key_rows = 0
     value_malformed = 0
     genuine_null = 0
-    for record in payload.get("data", []):
+    for record in records:
         if not isinstance(record, dict):
             malformed_key_rows += 1
             continue
@@ -890,7 +938,16 @@ async def query_psa_dataset(
             # with no place or time attached.
             malformed_key_rows += 1
             continue
-        keys = {columns[i]: key[i] for i in range(len(columns))}
+        keys = dict(zip(columns, key))
+        if projected is not None:
+            keys["ContentsCode"] = projected
+        for code, value in keys.items():
+            if not isinstance(value, str) or value not in selected[code]:
+                return _indeterminate(f"PSA returned an unrequested value code for {code!r}.")
+        coordinate = tuple(key)
+        if coordinate in seen:
+            return _indeterminate("PSA returned a duplicate key for the same requested cell.")
+        seen.add(coordinate)
         values = record.get("values")
         if isinstance(values, (str, bytes)) or not isinstance(values, (list, tuple)):
             # PXWeb always sends a list here. Anything else is drift, and
@@ -906,6 +963,8 @@ async def query_psa_dataset(
             misaligned += 1
             value_malformed += 1
             raw = None
+        elif len(values) > 1:
+            return _indeterminate("PSA returned multiple values for one requested cell.")
         else:
             raw = values[0]
         parsed = _to_float(raw)
@@ -932,18 +991,9 @@ async def query_psa_dataset(
         )
 
     if malformed_key_rows:
-        total_records = len(payload.get("data", []))
-        return failure_result(
-            SOURCE_NAME,
-            url,
-            f"{malformed_key_rows} of {total_records} row(s) had a key that did "
-            "not map to the declared columns and were skipped rather than "
-            "published with no geography or period.",
-            license=PSA_LICENSE,
-            data_status=DATA_STATUS_INDETERMINATE,
-            dataset_path=path,
-            rows=[],
-            row_count=0,
+        return _indeterminate(
+            f"{malformed_key_rows} of {len(records)} row(s) had a key that did "
+            "not map to the declared dimension columns."
         )
 
     total_rows = len(rows)
