@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from ph_civic_data_mcp.models.climate import WorldBankIndicator
 from ph_civic_data_mcp._mcp import mcp
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
-from ph_civic_data_mcp.utils.envelope import failure_result
+from ph_civic_data_mcp.utils.envelope import DATA_STATUS_INDETERMINATE, failure_result
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
 
 WB_BASE = "https://api.worldbank.org/v2/country/PHL/indicator"
@@ -79,6 +79,34 @@ class WorldBankUpstreamError(RuntimeError):
     """
 
 
+class WorldBankIdentityError(WorldBankUpstreamError):
+    """The page cannot be attributed to the requested Philippine series."""
+
+
+def _verify_identity(rec: dict, code: str) -> None:
+    """Require a series ID and at least one country code. Reject conflicting evidence."""
+    indicator = rec.get("indicator")
+    series = indicator.get("id") if isinstance(indicator, dict) else None
+    country = rec.get("country")
+    iso3 = rec.get("countryiso3code")
+    country_id = country.get("id") if isinstance(country, dict) else None
+    name = country.get("value") if isinstance(country, dict) else None
+
+    if series not in (None, "", code):
+        raise WorldBankIdentityError(f"indicator.id mismatch (expected {code})")
+    if (
+        iso3 not in (None, "", "PHL")
+        or country_id not in (None, "", "PH", "PHL")
+        or name not in (None, "", "Philippines")
+        or (country is not None and not isinstance(country, dict))
+    ):
+        raise WorldBankIdentityError("country mismatch (expected PHL or PH for the Philippines)")
+    if not series:
+        raise WorldBankIdentityError(f"missing indicator.id (expected {code})")
+    if not iso3 and not country_id:
+        raise WorldBankIdentityError("missing countryiso3code or country.id for the Philippines")
+
+
 async def _fetch_observations(code: str, per_page: int) -> tuple[str | None, list[dict], int]:
     """(indicator_name, observations, skipped_count) for one indicator.
 
@@ -117,8 +145,6 @@ async def _fetch_observations(code: str, per_page: int) -> tuple[str | None, lis
     for rec in records:
         if not isinstance(rec, dict):
             continue
-        if indicator_name is None and isinstance(rec.get("indicator"), dict):
-            indicator_name = rec["indicator"].get("value")
         value = rec.get("value")
         if value is None:
             continue
@@ -130,6 +156,11 @@ async def _fetch_observations(code: str, per_page: int) -> tuple[str | None, lis
         if not math.isfinite(numeric_value):
             skipped += 1
             continue
+        # A mixed page cannot support a complete series. Never take the
+        # display name from a null or skipped row either.
+        _verify_identity(rec, code)
+        if indicator_name is None:
+            indicator_name = rec["indicator"].get("value")
         observations.append(
             {
                 "year": int(rec["date"]) if str(rec.get("date", "")).isdigit() else rec.get("date"),
@@ -184,7 +215,9 @@ async def get_world_bank_indicator(indicator: str, per_page: int = 20) -> dict:
     error text in caveats. A row with a non-numeric or non-finite value
     (NaN, inf) is skipped and counted in caveats. A response where every row
     is non-numeric or non-finite returns data_status "unavailable" instead
-    of a false empty answer.
+    of a false empty answer. Missing or conflicting series or country
+    identifiers on a numeric row return "indeterminate" with no observations.
+    The page is not cached.
 
     Args:
         indicator: WB code or alias. See INDICATOR_ALIASES in source for the
@@ -218,10 +251,17 @@ async def get_world_bank_indicator(indicator: str, per_page: int = 20) -> dict:
         indicator_name, observations, skipped = await _fetch_observations(code, per_page)
     except WorldBankUpstreamError as exc:
         log_stderr(f"World Bank error: {exc}")
+        identity_error = isinstance(exc, WorldBankIdentityError)
+        message = (
+            f"World Bank {exc}. Check the response identifiers for PHL and {code}."
+            if identity_error
+            else f"World Bank fetch failed: {exc}"
+        )
         return failure_result(
             "World Bank Open Data",
             url,
-            f"World Bank fetch failed: {exc}",
+            message,
+            data_status=DATA_STATUS_INDETERMINATE if identity_error else None,
             indicator_id=code,
             indicator_name=None,
             country="Philippines",
