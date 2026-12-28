@@ -51,7 +51,13 @@ jobs:
           PY
 
       - name: Run live suite against real upstreams
-        run: uv run --no-sync pytest tests/ -q -m live
+        id: live_suite
+        run: uv run --no-sync pytest tests/ -q -m live --junitxml="$RUNNER_TEMP/live.xml"
+
+      - name: Summarize failed checks
+        id: details
+        if: failure() && steps.live_suite.outcome == 'failure'
+        run: python3 -I tests/live_report.py "$RUNNER_TEMP/live.xml" >> "$GITHUB_OUTPUT"
 
       # A failed run only shows in the Actions tab, so 8 of the last 12
       # weekly runs failed and nobody noticed. File or update one issue
@@ -59,6 +65,8 @@ jobs:
       - name: File or update an issue on failure
         if: failure()
         env:
+          LIVE_OUTCOME: ${{ steps.live_suite.outcome }}
+          SUMMARY: ${{ steps.details.outputs.summary }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -67,15 +75,21 @@ jobs:
             --description "Weekly live upstream check failed"
 
           today=$(date -u +%Y-%m-%d)
+          if [ "$LIVE_OUTCOME" = failure ]; then
+            reason="Live suite failed. ${SUMMARY:-Check the test log for details}."
+          else
+            reason="Setup failed before the live suite ran."
+          fi
+          body="${today}: ${reason} See ${RUN_URL}."
           existing=$(gh issue list --label live-drift --state open \
             --json number --jq '.[0].number // empty')
 
           if [ -n "$existing" ]; then
             gh issue comment "$existing" \
-              --body "The run on ${today} failed too. See ${RUN_URL}."
+              --body "$body"
           else
             gh issue create \
               --title "Live-drift run failed" \
               --label live-drift \
-              --body "The weekly live-drift run failed on ${today}. See ${RUN_URL}. Read the run log to find which upstream source changed."
+              --body "$body"
           fi

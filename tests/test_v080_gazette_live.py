@@ -14,6 +14,7 @@ import pytest
 from ph_civic_data_mcp.sources.gazette import get_official_gazette_feed
 from ph_civic_data_mcp.utils.cache import CACHES
 from tests.live_helpers import skip_if_outage
+from tests.live_report import failure_hint
 
 pytestmark = pytest.mark.live
 
@@ -32,7 +33,7 @@ async def test_page_one_returns_ten_recent_items() -> None:
     result = await get_official_gazette_feed()
     skip_if_outage(result, "Official Gazette")
 
-    assert result["data_status"] == "success", result.get("caveats")
+    assert result["data_status"] == "success", f"{failure_hint(result)}\n{result.get('caveats')}"
     assert result["upstream_error"] is False
     assert result["source_url"] == "https://www.officialgazette.gov.ph/feed/"
     assert result["item_count"] == 10
@@ -55,8 +56,10 @@ async def test_page_two_returns_different_items_than_page_one() -> None:
     page2 = await get_official_gazette_feed(page=2)
     skip_if_outage(page2, "Official Gazette page 2")
 
-    assert page1["data_status"] == "success", page1.get("caveats")
-    assert page2["data_status"] in ("success", "empty"), page2.get("caveats")
+    assert page1["data_status"] == "success", f"{failure_hint(page1)}\n{page1.get('caveats')}"
+    assert page2["data_status"] in ("success", "empty"), (
+        f"{failure_hint(page2)}\n{page2.get('caveats')}"
+    )
     page1_guids = {item["guid"] for item in page1["items"]}
     page2_guids = {item["guid"] for item in page2["items"]}
     assert page1_guids.isdisjoint(page2_guids), "paging must not repeat page 1's items"

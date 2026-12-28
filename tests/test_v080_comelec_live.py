@@ -14,6 +14,7 @@ import pytest
 from ph_civic_data_mcp.sources import comelec as comelec_module
 from ph_civic_data_mcp.sources.comelec import browse_election_results, get_election_return
 from tests.live_helpers import skip_if_outage
+from tests.live_report import failure_hint
 
 pytestmark = pytest.mark.live
 
@@ -23,7 +24,7 @@ async def test_the_region_list_still_has_twenty_regions() -> None:
     result = await browse_election_results()
     skip_if_outage(result, "COMELEC region list")
 
-    assert result["data_status"] == "success"
+    assert result["data_status"] == "success", failure_hint(result)
     assert result["level"] == "root"
     assert result["child_count"] == 20, result["children"]
     for child in result["children"]:
@@ -41,7 +42,7 @@ async def test_ncr_browses_by_its_letter_coded_region_code() -> None:
     result = await browse_election_results(code="R0NCR00")
     skip_if_outage(result, "COMELEC NCR provinces")
 
-    assert result["data_status"] == "success"
+    assert result["data_status"] == "success", failure_hint(result)
     assert result["level"] == "region"
     assert result["child_count"] > 0
 
@@ -51,7 +52,7 @@ async def test_the_fixture_precinct_still_returns_the_frozen_tally() -> None:
     result = await get_election_return("28010001")
     skip_if_outage(result, "COMELEC election return")
 
-    assert result["data_status"] == "success"
+    assert result["data_status"] == "success", failure_hint(result)
     assert result["precinct_code"] == "28010001"
     assert result["data_frozen_at"] == "2025-05-16T10:00:09"
     assert result["information"]["machine_id"] == "28010001"

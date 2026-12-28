@@ -11,6 +11,8 @@ from ph_civic_data_mcp.sources.open_meteo_aq import get_air_quality
 from ph_civic_data_mcp.sources.usgs import get_usgs_earthquakes_ph
 from ph_civic_data_mcp.sources.world_bank import get_world_bank_indicator
 
+from tests.live_report import failure_hint
+
 # Entirely external-API smoke tests (NASA POWER/MODIS, Open-Meteo, USGS,
 # IBTrACS, World Bank). Like tests/test_v030_live.py, mark the module `live`
 # so CI's `-m "not live"` excludes it: NASA/ORNL and Open-Meteo intermittently
@@ -85,7 +87,7 @@ async def test_usgs_returns_ph_bbox_events() -> None:
 @pytest.mark.asyncio
 async def test_ibtracs_historical_typhoons() -> None:
     results = await get_historical_typhoons_ph(limit=5)
-    assert isinstance(results, list)
+    assert isinstance(results, list), failure_hint(results)
     for storm in results:
         assert storm["source"] == "NOAA IBTrACS"
         assert storm["basin"] == "WP"
