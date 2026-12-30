@@ -147,3 +147,32 @@ async def test_header_missing_depth_column_raises_not_emits_rows(monkeypatch):
 
     with pytest.raises(RuntimeError, match="depth"):
         await phivolcs_module._fetch_earthquake_list()
+
+
+@pytest.mark.asyncio
+async def test_http_ok_maintenance_page_never_caches_a_bulletin(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        phivolcs_module,
+        "_fetch_phivolcs",
+        AsyncMock(return_value=_page("<html><body>System Maintenance</body></html>")),
+    )
+    CACHES["phivolcs_bulletins"].clear()
+    answer = await phivolcs_module.get_earthquake_bulletin(PHIVOLCS_EQ_LIST_URL + "bulletin.html")
+    assert answer["data_status"] == "indeterminate"
+    assert len(CACHES["phivolcs_bulletins"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_volcano_maintenance_page_does_not_establish_an_alert_level(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        phivolcs_module,
+        "_fetch_phivolcs",
+        AsyncMock(return_value=_page("<html><body>Service error</body></html>")),
+    )
+    alert_level, _, detail = await phivolcs_module._fetch_volcano_alert(PHIVOLCS_EQ_LIST_URL)
+    assert alert_level is None
+    assert "usable alert level" in detail

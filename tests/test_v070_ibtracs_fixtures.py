@@ -20,8 +20,8 @@ CSV_HEADER = (
 )
 CSV_UNITS = ",,,,,degrees_north,degrees_east,kt,mb,kt,mb,kt,mb"
 
-# STORMA has two track points inside the PAR box (lat 5-25, lng 115-135).
-# STORMB stays outside the PAR box the whole time, so it must not appear in
+# STORMA has two track points inside the PAR.
+# STORMB stays outside the PAR the whole time, so it must not appear in
 # the result even though it is a real, fully-formed storm.
 SUCCESS_ROWS = [
     "2024001,STORMA,2024,WP,2024-01-01T00:00:00Z,10.0,120.0,65,970,,,,,",
@@ -134,3 +134,31 @@ async def test_stream_schema_drift_missing_sid_column_is_upstream_error(monkeypa
     assert result["upstream_error"] is True
     assert result["results"] == []
     assert len(CACHES["ibtracs_tracks"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_par_boundary_and_nearby_example_are_distinct(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "season" in str(request.url)
+        rows = [
+            "2024009,NORTHWEST,2024,WP,2024-08-03T00:00:00Z,23.0,116.0,50,990,,,,,",
+            *SUCCESS_ROWS,
+        ]
+        return httpx.Response(200, text=_csv_body(rows))
+
+    monkeypatch.setattr(ibtracs_module, "CLIENT", _mock_client(handler))
+    par = await ibtracs_module.get_historical_typhoons_ph(start_year=2024, end_year=2025)
+    assert [storm["name"] for storm in par] == ["STORMA"]
+    nearby = await ibtracs_module.get_historical_typhoons_ph(
+        start_year=2024, center_lat=23.0, center_lon=116.0, radius_km=150
+    )
+    assert [storm["name"] for storm in nearby] == ["NORTHWEST"]
+    assert nearby[0]["passed_within_par"] is False
+    assert nearby[0]["closest_sample_km"] == pytest.approx(0)
+
+
+@pytest.mark.asyncio
+async def test_incompatible_year_and_point_arguments_are_rejected():
+    bad_time = await ibtracs_module.get_historical_typhoons_ph(year=2024, start_year=2023)
+    bad_point = await ibtracs_module.get_historical_typhoons_ph(radius_km=150)
+    assert bad_time["data_status"] == bad_point["data_status"] == "invalid_request"

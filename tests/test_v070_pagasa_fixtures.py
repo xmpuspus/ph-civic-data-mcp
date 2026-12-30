@@ -15,6 +15,7 @@ an unrecognized bulletin page that must not be read as "no active typhoons".
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -33,9 +34,11 @@ TOKEN = "test-token"
 @pytest.fixture(autouse=True)
 def _clear_state(monkeypatch):
     monkeypatch.setenv("PAGASA_API_TOKEN", TOKEN)
-    CACHES["pagasa_forecast"].clear()
+    for key in ("pagasa_forecast", "pagasa_typhoons", "pagasa_alerts"):
+        CACHES[key].clear()
     yield
-    CACHES["pagasa_forecast"].clear()
+    for key in ("pagasa_forecast", "pagasa_typhoons", "pagasa_alerts"):
+        CACHES[key].clear()
 
 
 @pytest.mark.asyncio
@@ -215,7 +218,11 @@ async def test_the_explicit_no_active_marker_still_returns_and_caches_empty(monk
 
     async def _fake(client, method, url, **kwargs):
         return _html_response(
-            method, url, "<html><body>No Active Tropical Cyclone in the PAR</body></html>"
+            method,
+            url,
+            '<div class="tropical-cyclone-weather-bulletin-page"><div class="article-content">'
+            '<div class="panel-body"><h3>No Active Tropical Cyclone within the Philippine Area '
+            "of Responsibility</h3></div></div></div>",
         )
 
     monkeypatch.setattr(pagasa_module, "fetch_with_retry", _fake)
@@ -262,6 +269,10 @@ async def test_an_unrecognized_alerts_page_is_indeterminate_not_cached_empty(mon
 
     monkeypatch.setattr(pagasa_module, "fetch_with_retry", _fake)
 
+    async def _cap_unknown(now):
+        return [], False
+
+    monkeypatch.setattr(pagasa_module, "fetch_cap_alerts", _cap_unknown)
     result = await pagasa_module.get_weather_alerts()
     assert isinstance(result, dict)
     assert result["upstream_error"] is True
@@ -275,7 +286,12 @@ async def test_the_explicit_no_active_warnings_marker_still_returns_and_caches_e
     CACHES["pagasa_alerts"].clear()
 
     async def _fake(client, method, url, **kwargs):
-        return _html_response(method, url, "<html><body>No Active Warnings</body></html>")
+        return _html_response(
+            method,
+            url,
+            '<div class="active-alerts">'
+            '<div class="no-active-warnings">No Active Warnings</div></div>',
+        )
 
     monkeypatch.setattr(pagasa_module, "fetch_with_retry", _fake)
 
@@ -347,4 +363,54 @@ async def test_both_sources_down_is_reported_and_not_cached(monkeypatch):
     result = await pagasa_module.get_weather_forecast("Manila", days=1)
     assert result["upstream_error"] is True
     assert any("ConnectError" in c for c in result["caveats"]), result["caveats"]
+    assert len(CACHES["pagasa_forecast"]) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_line, decided", [("", True), ("Final bulletin", False)])
+async def test_current_cyclone_reads_true_local_time_and_evidence(
+    monkeypatch, status_line, decided
+):
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(pagasa_module, "_now", lambda: now)
+    html = """
+    <div class="tropical-cyclone-weather-bulletin-page"><div class="article-content">
+    <div class="panel-body">
+    <h3>Tropical Cyclone Bulletin Nr. 4</h3><h4>Tropical Storm Sample</h4>
+    <p>Issued at 7:00 PM 15 December 2026</p>
+    <p>Valid for broadcast until 11:00 PM 15 December 2026</p>
+    <p>Maximum sustained winds of 90 km/h</p><p>Inside the PAR</p>
+    <p>TCWS No. 1: Batanes, Ilocos Norte</p>
+    <a href="https://pubfiles.pagasa.dost.gov.ph/sample.pdf">Bulletin PDF</a>
+    <p>{status}</p></div></div></div>
+    """.format(status=status_line)
+
+    async def _fake(client, method, url, **kwargs):
+        return _html_response(method, url, html)
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", _fake)
+    result = await pagasa_module.get_active_typhoons()
+    if decided:
+        assert result[0]["bulletin_datetime"] == "2026-12-15T19:00:00+08:00"
+        assert result[0]["valid_until"] == "2026-12-15T23:00:00+08:00"
+        assert result[0]["signal_numbers"] == {"Batanes": 1, "Ilocos Norte": 1}
+        assert result[0]["source_url"] == "https://pubfiles.pagasa.dost.gov.ph/sample.pdf"
+        monkeypatch.setattr(pagasa_module, "_now", lambda: now.replace(hour=16))
+        result = await pagasa_module.get_active_typhoons()
+    assert result["data_status"] == "indeterminate"
+    assert not CACHES["pagasa_typhoons"]
+
+
+@pytest.mark.asyncio
+async def test_non_date_open_meteo_rows_do_not_cache_a_zero_day_forecast(monkeypatch):
+    monkeypatch.delenv("PAGASA_API_TOKEN")
+
+    async def _fake(client, method, url, **kwargs):
+        return _json_response(
+            method, url, {"daily": {"time": [None], "temperature_2m_max": [33.0]}}
+        )
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", _fake)
+    result = await pagasa_module.get_weather_forecast("Manila", days=1)
+    assert result["data_status"] == "indeterminate"
     assert len(CACHES["pagasa_forecast"]) == 0

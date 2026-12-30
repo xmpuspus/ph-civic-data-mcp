@@ -89,7 +89,9 @@ async def test_typhoon_outage_returns_envelope(monkeypatch):
     result = await pagasa_module.get_active_typhoons()
     assert isinstance(result, dict)
     assert result["upstream_error"] is True
-    assert any("not an absence of active typhoons" in c for c in result["caveats"])
+    assert result["data_status"] == "unavailable"
+    assert result["results"] == []
+    assert any("ReadTimeout" in c for c in result["caveats"])
     assert len(CACHES["pagasa_typhoons"]) == 0
 
 
@@ -193,6 +195,15 @@ def _cross_mocks(monkeypatch):
             },
         ]
 
+    async def _resolve(name):
+        return {"matched": True, "psgc_code": "1380600000", "name": name, "level": "city"}
+
+    async def _hierarchy(code):
+        return {"chain": []}
+
+    monkeypatch.setattr(cs, "resolve_ph_location", _resolve)
+    monkeypatch.setattr(cs, "get_location_hierarchy", _hierarchy)
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", _quakes)
     monkeypatch.setattr(cs, "get_latest_earthquakes", _quakes)
     monkeypatch.setattr(cs, "get_active_typhoons", _typhoons)
     monkeypatch.setattr(cs, "get_weather_alerts", _alerts)
@@ -209,17 +220,13 @@ async def test_assess_area_risk_includes_elevated_volcanoes(_cross_mocks):
 
 
 @pytest.mark.asyncio
-async def test_assess_area_risk_unwraps_failure_envelopes(monkeypatch, _cross_mocks):
-    async def _envelope(**_):
-        return {
-            "results": [],
-            "upstream_error": True,
-            "caveats": ["PHIVOLCS earthquake list unavailable (ConnectError: x)."],
-        }
+async def test_assess_area_risk_preserves_siblings_of_a_failed_feed(monkeypatch, _cross_mocks):
+    async def _broken_quake_feed():
+        raise RuntimeError("upstream failure")
 
-    monkeypatch.setattr(cs, "get_latest_earthquakes", _envelope)
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", _broken_quake_feed)
     result = await cs.assess_area_risk("Manila")
-    assert result["recent_earthquakes_30d"] == 0
+    assert result["recent_earthquakes_30d"] is None
     assert any("PHIVOLCS earthquake query failed" in c for c in result["caveats"])
 
 

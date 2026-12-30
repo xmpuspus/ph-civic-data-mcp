@@ -11,16 +11,23 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import datetime, timezone
+from math import isfinite
 from urllib.parse import urljoin, urlparse
+from zoneinfo import ZoneInfo
 
 import httpx
 from bs4 import BeautifulSoup
 from dateutil import parser as date_parser
 
-from ph_civic_data_mcp.models.earthquake import Earthquake
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.models.earthquake import Earthquake
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
-from ph_civic_data_mcp.utils.envelope import failure_envelope, failure_result
+from ph_civic_data_mcp.utils.envelope import (
+    DATA_STATUS_EMPTY,
+    DATA_STATUS_INDETERMINATE,
+    failure_envelope,
+    failure_result,
+)
 from ph_civic_data_mcp.utils.geo import haversine_km
 from ph_civic_data_mcp.utils.http import PHIVOLCS_CLIENT, fetch_with_retry, log_stderr
 
@@ -36,6 +43,7 @@ MAX_REDIRECT_HOPS = 3
 # Half the Earth's circumference: the largest distance a radius filter can
 # ever mean. A bigger value only wastes the caller's own request.
 MAX_RADIUS_KM = 20001.6
+PHILIPPINE_TIME = ZoneInfo("Asia/Manila")
 
 
 class PhivolcsHostError(ValueError):
@@ -167,6 +175,7 @@ async def _fetch_earthquake_list() -> list[dict]:
 
     results: list[dict] = []
     data_row_count = 0
+    retrieved_at = _now()
     rows = target_table.find_all("tr")
     min_cells = max(column_map.values()) + 1
     for row in rows[1:]:
@@ -182,7 +191,9 @@ async def _fetch_earthquake_list() -> list[dict]:
         link = row.find("a", href=True)
         if link:
             href = link["href"].replace("\\", "/").strip()
-            bulletin_href = urljoin(PHIVOLCS_EQ_LIST_URL, href)
+            target = urljoin(PHIVOLCS_EQ_LIST_URL, href)
+            if _is_phivolcs_url(target):
+                bulletin_href = target
 
         try:
             lat = float(cells[column_map["latitude"]].get_text(strip=True))
@@ -192,10 +203,13 @@ async def _fetch_earthquake_list() -> list[dict]:
         except (ValueError, IndexError):
             continue
 
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+            continue
+        if not (isfinite(depth) and isfinite(mag) and depth >= 0):
+            continue
         location = cells[column_map["location"]].get_text(" ", strip=True)
-        try:
-            dt = date_parser.parse(datetime_text, fuzzy=True)
-        except (ValueError, OverflowError):
+        dt = parse_phivolcs_time(datetime_text)
+        if dt is None:
             continue
 
         results.append(
@@ -207,6 +221,7 @@ async def _fetch_earthquake_list() -> list[dict]:
                 "magnitude": mag,
                 "location": location,
                 "bulletin_url": bulletin_href,
+                "data_retrieved_at": retrieved_at,
             }
         )
 
@@ -220,8 +235,22 @@ async def _fetch_earthquake_list() -> list[dict]:
             f"PHIVOLCS earthquake table parsed 0 of {data_row_count} data row(s) (HTML drift?)"
         )
 
-    cache[key] = results
+    for entry in results:
+        entry["feed_rows_incomplete"] = len(results) < data_row_count
+    if len(results) == data_row_count:
+        cache[key] = results
     return results
+
+
+def parse_phivolcs_time(value: str | datetime) -> datetime | None:
+    """PHIVOLCS timestamp strings without an offset are Philippine time."""
+    try:
+        if isinstance(value, str) and not re.search(r"\b\d{4}\b", value):
+            return None
+        dt = value if isinstance(value, datetime) else date_parser.parse(value, fuzzy=True)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return dt.replace(tzinfo=PHILIPPINE_TIME) if dt.tzinfo is None else dt
 
 
 @mcp.tool(
@@ -353,9 +382,12 @@ async def get_latest_earthquakes(
             magnitude=row["magnitude"],
             location=row["location"],
             bulletin_url=row["bulletin_url"],
-            data_retrieved_at=retrieved_at,
+            data_retrieved_at=row.get("data_retrieved_at", retrieved_at),
         )
         data = quake.model_dump(mode="json")
+        data["source_url"] = row["bulletin_url"] or PHIVOLCS_EQ_LIST_URL
+        data["feed_rows_incomplete"] = row.get("feed_rows_incomplete", False)
+        data["license"] = PHIVOLCS_LICENSE
         if use_radius:
             data["distance_km"] = round(distance_km, 2)
         results.append(data)
@@ -424,12 +456,14 @@ async def get_earthquake_bulletin(bulletin_url: str) -> dict:
     try:
         response = await _fetch_phivolcs(bulletin_url)
         if response.status_code == 404:
-            result = {
-                "url": bulletin_url,
-                "source": "PHIVOLCS",
-                "caveats": ["bulletin page returned 404 — older bulletins may be archived"],
-                "data_retrieved_at": _now().isoformat(),
-            }
+            result = failure_result(
+                "PHIVOLCS",
+                bulletin_url,
+                "The bulletin returned HTTP 404. PHIVOLCS may have archived it.",
+                data_status=DATA_STATUS_EMPTY,
+                license=PHIVOLCS_LICENSE,
+                url=bulletin_url,
+            )
             cache[key] = result
             return result
         response.raise_for_status()
@@ -450,7 +484,7 @@ async def get_earthquake_bulletin(bulletin_url: str) -> dict:
     location: str | None = None
     datetime_pst: str | None = None
 
-    match = re.search(r"Magnitude\s*:?\s*(?:M[sbLwcW]?\s*)?([-\d.]+)", text, re.IGNORECASE)
+    match = re.search(r"Magnitude\s*(?::\s*)?(?:M[sbLwcW]?\s*)?([-\d.]+)", text, re.IGNORECASE)
     if match:
         try:
             magnitude = float(match.group(1))
@@ -476,6 +510,17 @@ async def get_earthquake_bulletin(bulletin_url: str) -> dict:
     if match:
         datetime_pst = match.group(1).strip()
 
+    parsed_time = parse_phivolcs_time(datetime_pst) if datetime_pst else None
+    if magnitude is None or not isfinite(magnitude) or not location or parsed_time is None:
+        return failure_result(
+            "PHIVOLCS",
+            bulletin_url,
+            "The page is missing the earthquake magnitude, location, or time.",
+            data_status=DATA_STATUS_INDETERMINATE,
+            license=PHIVOLCS_LICENSE,
+            url=bulletin_url,
+        )
+
     intensity_reports: list[dict] = []
     for tbl in soup.find_all("table"):
         header_text = tbl.get_text(" ", strip=True).lower()
@@ -492,10 +537,12 @@ async def get_earthquake_bulletin(bulletin_url: str) -> dict:
         "magnitude": magnitude,
         "depth_km": depth_km,
         "location": location,
-        "datetime_pst": datetime_pst,
+        "datetime_pst": parsed_time.isoformat(),
         "intensity_reports": intensity_reports,
         "full_text": text[:5000],
         "source": "PHIVOLCS",
+        "source_url": bulletin_url,
+        "license": PHIVOLCS_LICENSE,
         "data_retrieved_at": _now().isoformat(),
     }
     cache[key] = result
@@ -546,17 +593,15 @@ async def _fetch_volcano_bulletin_list() -> dict[str, dict]:
         if volcano not in result:
             result[volcano] = {"bulletin_url": full_url, "bid": match.group(2), "title": text}
 
-    cache[key] = result
+    if result:
+        cache[key] = result
     return result
 
 
 async def _fetch_volcano_alert(bulletin_url: str) -> tuple[int | None, str | None, str | None]:
     """Fetch a single volcano bulletin and extract (alert_level, status_description, error).
 
-    `error` is None on a completed fetch, even when the page carries no
-    matchable alert text. It names the failure only when the fetch itself
-    could not complete, so a caller can tell an outage from a bulletin that
-    loaded but published no ALERT LEVEL line.
+    A failed fetch or an unrecognized level leaves the result unknown.
     """
     try:
         response = await _fetch_phivolcs(bulletin_url)
@@ -568,7 +613,7 @@ async def _fetch_volcano_alert(bulletin_url: str) -> tuple[int | None, str | Non
     soup = BeautifulSoup(response.text, "lxml")
     text = soup.get_text(" ", strip=True)
 
-    match = re.search(r"ALERT\s*LEVEL\s*(?:\([^)]+\))?\s*(\d)", text, re.IGNORECASE)
+    match = re.search(r"ALERT\s*LEVEL(?:\s*\([^)]+\))?\s*(?::\s*)?([0-5])\b", text, re.IGNORECASE)
     alert_level = int(match.group(1)) if match else None
 
     status = None
@@ -576,6 +621,8 @@ async def _fetch_volcano_alert(bulletin_url: str) -> tuple[int | None, str | Non
     if status_match:
         status = status_match.group(1).strip()
 
+    if alert_level is None:
+        return None, None, "The bulletin contains no usable alert level."
     return alert_level, status, None
 
 
@@ -678,6 +725,8 @@ async def get_volcano_status(volcano_name: str | None = None) -> list[dict] | di
             "bulletin_url": info["bulletin_url"],
             "bulletin_title": info.get("title"),
             "source": "PHIVOLCS",
+            "source_url": info["bulletin_url"],
+            "license": PHIVOLCS_LICENSE,
             "data_retrieved_at": _now().isoformat(),
         }
         if error is not None:

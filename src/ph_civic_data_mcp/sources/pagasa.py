@@ -10,21 +10,39 @@ Landmines (from validation log):
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
-from datetime import date as date_cls, datetime, timezone
+from datetime import date as date_cls
+from datetime import datetime, timezone
+from math import isfinite
+from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
+from dateutil import parser as date_parser
 
-from ph_civic_data_mcp.models.weather import DailyForecast, Typhoon, WeatherForecast
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.models.weather import DailyForecast, Typhoon, WeatherForecast
+from ph_civic_data_mcp.sources.pagasa_warnings import (
+    CAP_FEED_URL,
+    fetch_cap_alerts,
+    parse_timestamp,
+)
+from ph_civic_data_mcp.sources.psgc import resolve_ph_location
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
 from ph_civic_data_mcp.utils.envelope import (
     DATA_STATUS_INDETERMINATE,
+    DATA_STATUS_UNAVAILABLE,
     failure_envelope,
     failure_result,
 )
-from ph_civic_data_mcp.utils.geo import GeoResolveError, city_to_coords, resolve_to_coords
+from ph_civic_data_mcp.utils.geo import (
+    GeoResolveError,
+    city_to_coords,
+    normalize_region,
+    resolve_to_coords,
+)
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
 
 PAGASA_LICENSE = "Public — PAGASA bulletin pages"
@@ -35,6 +53,8 @@ PAGASA_TC_BULLETIN_URL = (
     "https://bagong.pagasa.dost.gov.ph/tropical-cyclone/severe-weather-bulletin"
 )
 PAGASA_MAIN_URL = "https://bagong.pagasa.dost.gov.ph/"
+OPEN_METEO_LICENSE = "Open-Meteo CC BY 4.0"
+_PHILIPPINE_TIME = ZoneInfo("Asia/Manila")
 
 
 def _now() -> datetime:
@@ -75,6 +95,37 @@ def _wind_direction(degrees: float | None) -> str | None:
     return dirs[idx]
 
 
+async def _forecast_point(location: str) -> tuple[float, float] | None:
+    # A suffix in a qualified name may be a parent city, not the point the
+    # caller requested. Only use authoritative point data for such names.
+    key = location.strip().casefold()
+    ambiguous_place_names = {
+        "batangas",
+        "cebu",
+        "davao",
+        "iloilo",
+        "naga",
+        "san fernando",
+        "san pedro",
+        "tarlac",
+    }
+    if "," in location or key.isdigit() or key in ambiguous_place_names:
+        try:
+            place = await resolve_ph_location(location)
+        except Exception as exc:
+            raise GeoResolveError(str(exc)) from exc
+        if place.get("upstream_error"):
+            raise GeoResolveError("PSGC could not confirm this location")
+        if not place.get("matched") or place.get("ambiguous"):
+            return None
+        if place.get("lat") is not None and place.get("lng") is not None:
+            return place["lat"], place["lng"]
+        if place.get("level") == "city" and key not in {"naga", "san fernando"}:
+            return city_to_coords(place["name"])
+        return None
+    return await resolve_to_coords(location)
+
+
 async def _open_meteo_forecast(location: str, lat: float, lng: float, days: int) -> dict:
     params = {
         "latitude": lat,
@@ -94,56 +145,66 @@ async def _open_meteo_forecast(location: str, lat: float, lng: float, days: int)
     }
     response = await fetch_with_retry(CLIENT, "GET", OPEN_METEO_BASE, params=params)
     response.raise_for_status()
-    payload = response.json()
-    daily = payload.get("daily", {})
-    dates = daily.get("time")
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise OpenMeteoMalformedResponseError("Open-Meteo did not return JSON") from exc
+    daily = payload.get("daily") if isinstance(payload, dict) else None
+    dates = daily.get("time") if isinstance(daily, dict) else None
     if not isinstance(dates, list) or not dates:
         raise OpenMeteoMalformedResponseError("Open-Meteo response carried no daily.time entries")
 
     daily_forecasts: list[DailyForecast] = []
-    for i, d in enumerate(dates):
+    for i, d in enumerate(dates[:days]):
         try:
             iso_date = date_cls.fromisoformat(d)
-        except ValueError:
+        except (TypeError, ValueError):
             continue
-        wind_deg = (
-            daily.get("winddirection_10m_dominant", [None])[i]
-            if i < len(daily.get("winddirection_10m_dominant", []))
-            else None
+        observation = DailyForecast(
+            date=iso_date,
+            temp_min_c=_safe_get(daily, "temperature_2m_min", i),
+            temp_max_c=_safe_get(daily, "temperature_2m_max", i),
+            rainfall_mm=_safe_get(daily, "precipitation_sum", i),
+            wind_speed_kph=_safe_get(daily, "windspeed_10m_max", i),
+            wind_direction=_wind_direction(_safe_get(daily, "winddirection_10m_dominant", i)),
+            weather_description=_weather_code_description(_safe_get(daily, "weathercode", i)),
         )
-        daily_forecasts.append(
-            DailyForecast(
-                date=iso_date,
-                temp_min_c=_safe_get(daily, "temperature_2m_min", i),
-                temp_max_c=_safe_get(daily, "temperature_2m_max", i),
-                rainfall_mm=_safe_get(daily, "precipitation_sum", i),
-                wind_speed_kph=_safe_get(daily, "windspeed_10m_max", i),
-                wind_direction=_wind_direction(wind_deg),
-                weather_description=_weather_code_description(_safe_get(daily, "weathercode", i)),
-            )
-        )
+        if any(
+            value is not None for key, value in observation.model_dump().items() if key != "date"
+        ):
+            daily_forecasts.append(observation)
 
+    if not daily_forecasts:
+        raise OpenMeteoMalformedResponseError("Open-Meteo returned no usable dated observations")
     forecast = WeatherForecast(
         location=location,
-        forecast_issued=_now(),
+        forecast_issued=None,
         days=daily_forecasts,
         data_source="open_meteo",
         data_retrieved_at=_now(),
     )
-    return forecast.model_dump(mode="json")
+    return {
+        **forecast.model_dump(mode="json"),
+        "source": "Open-Meteo",
+        "source_url": str(response.request.url),
+        "license": OPEN_METEO_LICENSE,
+        "latitude": lat,
+        "longitude": lng,
+    }
 
 
 def _safe_get(d: dict, key: str, idx: int) -> float | None:
     arr = d.get(key)
-    if not arr or idx >= len(arr):
+    if not isinstance(arr, list) or idx >= len(arr):
         return None
     val = arr[idx]
     if val is None:
         return None
     try:
-        return float(val)
+        number = float(val)
     except (TypeError, ValueError):
         return None
+    return number if isfinite(number) else None
 
 
 def _weather_code_description(code: float | None) -> str | None:
@@ -204,12 +265,13 @@ async def _pagasa_api_forecast(location: str, days: int, token: str) -> dict | N
     # the isinstance guard later in the same `or` chain, so that guard was
     # dead code. Check the shape before touching `.get()` anywhere.
     if isinstance(payload, dict):
-        raw_days = payload.get("days") or payload.get("forecast") or []
+        forecast_record = payload
     elif isinstance(payload, list) and payload and isinstance(payload[0], dict):
-        raw_days = payload[0].get("days") or []
+        forecast_record = payload[0]
     else:
         log_stderr(f"PAGASA TenDay API returned an unexpected shape: {type(payload).__name__}")
         return None
+    raw_days = forecast_record.get("days") or forecast_record.get("forecast") or []
     if not isinstance(raw_days, list):
         log_stderr(f"PAGASA TenDay API 'days' field is not a list: {type(raw_days).__name__}")
         return None
@@ -252,12 +314,17 @@ async def _pagasa_api_forecast(location: str, days: int, token: str) -> dict | N
 
     forecast = WeatherForecast(
         location=location,
-        forecast_issued=_now(),
+        forecast_issued=parse_timestamp(forecast_record.get("issued_at")),
         days=daily_forecasts,
         data_source="pagasa_api",
         data_retrieved_at=_now(),
     )
-    return forecast.model_dump(mode="json")
+    return {
+        **forecast.model_dump(mode="json"),
+        "source": "PAGASA",
+        "source_url": str(response.request.url),
+        "license": PAGASA_LICENSE,
+    }
 
 
 @mcp.tool(
@@ -271,7 +338,12 @@ async def _pagasa_api_forecast(location: str, days: int, token: str) -> dict | N
         "destructiveHint": False,
     },
 )
-async def get_weather_forecast(location: str, days: int = 3) -> dict:
+async def get_weather_forecast(
+    location: str,
+    days: int = 3,
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> dict:
     """Get the weather forecast for a Philippine location.
 
     Uses the PAGASA TenDay API when PAGASA_API_TOKEN is set, and falls
@@ -294,26 +366,52 @@ async def get_weather_forecast(location: str, days: int = 3) -> dict:
     Args:
         location: Municipality, city, or province name.
         days: Forecast days (1-10, default 3).
+        latitude: Optional forecast point latitude. Supply longitude as well.
+        longitude: Optional forecast point longitude. Explicit points use Open-Meteo.
 
     Returns: location, forecast_issued, days (date, temp_min_c, temp_max_c,
     rainfall_mm, wind_speed_kph, wind_direction, weather_description),
-    data_source (pagasa_api|open_meteo), data_retrieved_at.
+    data_source (pagasa_api|open_meteo), data_retrieved_at. The issue time is
+    null when the provider does not publish it in its response.
     """
     days = max(1, min(int(days), 10))
-    key = cache_key({"tool": "weather", "location": location.lower(), "days": days})
+    explicit_point = latitude is not None or longitude is not None
+    if explicit_point and (
+        latitude is None
+        or longitude is None
+        or not (-90 <= latitude <= 90 and -180 <= longitude <= 180)
+    ):
+        return failure_result(
+            "Open-Meteo",
+            OPEN_METEO_BASE,
+            "Supply latitude and longitude together and in range.",
+            validation_error=True,
+            location=location,
+            days=[],
+            data_source="open_meteo",
+        )
+    key = cache_key(
+        {
+            "tool": "weather",
+            "location": location.lower(),
+            "days": days,
+            "latitude": latitude,
+            "longitude": longitude,
+        }
+    )
     cache = CACHES["pagasa_forecast"]
     if key in cache:
         return cache[key]
 
     token = os.environ.get("PAGASA_API_TOKEN")
-    if token:
+    if not explicit_point and token and "," not in location:
         result = await _pagasa_api_forecast(location, days, token)
         if result:
             cache[key] = result
             return result
 
     try:
-        coords = await resolve_to_coords(location)
+        coords = (latitude, longitude) if explicit_point else await _forecast_point(location)
     except GeoResolveError as exc:
         log_stderr(f"get_weather_forecast PSGC resolve error: {exc}")
         return failure_result(
@@ -325,12 +423,10 @@ async def get_weather_forecast(location: str, days: int = 3) -> dict:
             data_source="open_meteo",
         )
     if coords is None:
-        coords = city_to_coords(location)
-    if coords is None:
         return {
             "location": location,
             "caveats": [
-                f"No coordinates known for '{location}'. Try a major PH city (Manila, Cebu, Davao).",
+                f"No coordinates known for '{location}'. Try a major city such as Manila or Cebu.",
             ],
             "days": [],
             "data_source": "open_meteo",
@@ -369,6 +465,146 @@ async def get_weather_forecast(location: str, days: int = 3) -> dict:
     return result
 
 
+_CYCLONE_CATEGORY = (
+    r"Super Typhoon|Severe Tropical Storm|Tropical Depression|Tropical Storm|Typhoon"
+)
+_CYCLONE_TITLE = re.compile(
+    rf'\b({_CYCLONE_CATEGORY})\s+["“]?([A-Z][A-Za-z-]+)["”]?', re.IGNORECASE
+)
+_BULLETIN_TIME = r"(\d{1,2}:\d{2}\s*[AP]M)(?:\s+PHT)?\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})"
+_BULLETIN_NUMBER = re.compile(r"Tropical Cyclone Bulletin\s+(?:No|Nr)\.?\s*(\d+)\b", re.I)
+_CYCLONE_PAGE = ".tropical-cyclone-weather-bulletin-page .article-content"
+_NO_CYCLONE = "no active tropical cyclone within the philippine area of responsibility"
+_NO_WARNINGS = "no active warnings"
+
+
+def _official_bulletin_link(href: str) -> str | None:
+    url = urljoin(PAGASA_TC_BULLETIN_URL, href)
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme == "https"
+            and parts.hostname
+            in {
+                "bagong.pagasa.dost.gov.ph",
+                "www.pagasa.dost.gov.ph",
+                "pagasa.dost.gov.ph",
+                "pubfiles.pagasa.dost.gov.ph",
+            }
+            and parts.port in {None, 443}
+            and parts.username is None
+            and parts.password is None
+        ):
+            return url
+    except ValueError:
+        pass
+    return None
+
+
+def _bulletin_timestamp(text: str, marker: str) -> datetime | None:
+    match = re.search(marker + r"\s+" + _BULLETIN_TIME, text, re.I)
+    if not match:
+        return None
+    try:
+        result = date_parser.parse(f"{match[2]} {match[1]}")
+    except (ValueError, OverflowError):
+        return None
+    return result.replace(tzinfo=_PHILIPPINE_TIME)
+
+
+def _signal_numbers(lines: list[str]) -> dict[str, int]:
+    """Accept explicitly labelled whole areas in wind-signal rows."""
+    numbers = {}
+    for line in lines:
+        match = re.fullmatch(
+            r"(?:TCWS|(?:Tropical Cyclone Wind )?Signal)\s*(?:No\.?)?\s*([1-5])"
+            r"\s*[-:]\s*([^:]{1,250})",
+            line,
+            re.I,
+        )
+        if not match:
+            continue
+        for area in re.split(r",\s*|;\s*|\s+and\s+", match[2].rstrip(".")):
+            if re.fullmatch(r"[\w][\w .'-]{1,70}", area) and not re.search(
+                r"\b(?:portion|including|except|remaining|part of|mainland|coastal)\b", area, re.I
+            ):
+                numbers[area.strip()] = int(match[1])
+    return numbers
+
+
+def _parse_cyclone_card(content, now: datetime) -> dict | None:
+    lines = [" ".join(line.split()) for line in content.stripped_strings]
+    text = " ".join(lines)
+    number = _BULLETIN_NUMBER.search(text)
+    title = next(
+        (
+            match
+            for line in lines
+            if (match := _CYCLONE_TITLE.fullmatch(line))
+            and match[2].lower() not in {"bulletin", "warning", "advisory", "information"}
+        ),
+        None,
+    )
+    issued = _bulletin_timestamp(text, r"\bIssued at")
+    valid_until = _bulletin_timestamp(text, r"\b(?:Valid for broadcast until|Valid until)")
+    if not (number and title and issued and valid_until):
+        return None
+
+    # A final bulletin, an archived bulletin, or a future bulletin cannot
+    # establish an active signal. The current page must confirm any all-clear.
+    if re.search(r"\b(?:final bulletin|terminated bulletin issuances)\b", text, re.I):
+        return None
+    if not issued <= now < valid_until:
+        return None
+
+    wind_match = re.search(
+        r"maximum (?:sustained )?winds of\s*([\d,.]+)\s*(?:km/?h|kph)", text, re.I
+    )
+    wind = None
+    if wind_match:
+        try:
+            wind = float(wind_match[1].replace(",", ""))
+        except ValueError:
+            pass
+    outside = re.search(r"\boutside (?:the )?PAR\b", text, re.I)
+    inside = re.search(r"\b(?:inside|within) (?:the )?PAR\b", text, re.I)
+    within_par = bool(inside) if bool(inside) != bool(outside) else None
+
+    signals = _signal_numbers(lines)
+    if re.search(
+        r"\b(?:all (?:wind )?signals (?:are|have been) lifted|no wind signal)\b", text, re.I
+    ):
+        signals = {}
+
+    source_url = next(
+        (
+            url
+            for a in content.find_all("a", href=True)
+            if a["href"].lower().split("?")[0].endswith(".pdf")
+            and (url := _official_bulletin_link(a["href"]))
+        ),
+        PAGASA_TC_BULLETIN_URL,
+    )
+    storm = Typhoon(
+        local_name=title[2],
+        category=title[1],
+        max_winds_kph=wind,
+        within_par=within_par,
+        signal_numbers=signals,
+        bulletin_datetime=issued,
+    )
+    return {
+        **storm.model_dump(mode="json"),
+        "bulletin_number": int(number[1]),
+        "valid_until": valid_until.isoformat(),
+        "source": "PAGASA",
+        "source_url": source_url,
+        "bulletin_url": source_url,
+        "license": PAGASA_LICENSE,
+        "data_retrieved_at": now.isoformat(),
+    }
+
+
 @mcp.tool(
     title="Active tropical cyclones in the PAR",
     tags={"hazard", "pagasa", "philippines", "typhoon"},
@@ -381,33 +617,21 @@ async def get_weather_forecast(location: str, days: int = 3) -> dict:
     },
 )
 async def get_active_typhoons() -> list[dict] | dict:
-    """Get active tropical cyclones in/near the Philippine Area of Responsibility (PAR).
+    """Read PAGASA's current cyclone bulletin page.
 
-    Returns an empty list when no cyclone is active. This tool parses the
-    live PAGASA bulletin page with regular expressions. A bulletin wording
-    change can miss a cyclone, but the "no active" state itself is
-    reliably detected.
-
-    Examples:
-        get_active_typhoons()   # only call form, no arguments
-
-    On failure:
-        When the PAGASA bulletin page is unreachable, this tool returns
-        data_status "unavailable", upstream_error: true, results: [], and
-        the real error in caveats. That shape never matches a genuine "no
-        active typhoons" answer, which is a bare empty list. When the page
-        loads but neither the "no active cyclone" marker nor a cyclone name
-        matches, this tool returns data_status "indeterminate" instead of
-        guessing at "no active typhoons".
-
-    Returns: list of typhoons, each with local_name, international_name,
-    category, max_winds_kph, within_par, signal_numbers, bulletin_number,
-    source, bulletin_url, data_retrieved_at. Or the failure dict above.
+    Return a list of verified bulletins with their issue and validity times.
+    An empty list requires the official page's explicit no-cyclone marker.
+    Expired or unreadable bulletins return an indeterminate status. Check
+    each original bulletin before using its warning or coverage details.
     """
     key = cache_key({"endpoint": "typhoons"})
     cache = CACHES["pagasa_typhoons"]
+    now = _now()
     if key in cache:
-        return cache[key]
+        cached = cache[key]
+        if not cached or all(datetime.fromisoformat(item["valid_until"]) > now for item in cached):
+            return cached
+        cache.pop(key, None)
 
     try:
         response = await fetch_with_retry(CLIENT, "GET", PAGASA_TC_BULLETIN_URL)
@@ -417,111 +641,39 @@ async def get_active_typhoons() -> list[dict] | dict:
         return failure_envelope(
             "PAGASA",
             PAGASA_TC_BULLETIN_URL,
-            f"PAGASA tropical cyclone bulletin unavailable ({type(exc).__name__}: {exc}). "
-            "This is an upstream failure, not an absence of active typhoons.",
+            f"PAGASA tropical cyclone bulletin unavailable ({type(exc).__name__}: {exc}).",
             license=PAGASA_LICENSE,
         )
 
     soup = BeautifulSoup(response.text, "lxml")
-    text = soup.get_text(" ", strip=True)
-    text_norm = re.sub(r"\s+", " ", text)
-
-    if re.search(r"No\s+Active\s+Tropical\s+Cyclone", text_norm, re.IGNORECASE):
+    sections = soup.select(_CYCLONE_PAGE)
+    if len(sections) == 1 and any(
+        " ".join(h.get_text(" ", strip=True).lower().split()).rstrip(".") == _NO_CYCLONE
+        for h in sections[0].select(".panel-body h3")
+    ):
         cache[key] = []
         return []
 
-    bulletin_no = None
-    bulletin_match = re.search(r"Tropical Cyclone Bulletin(?:\s*No\.?\s*(\d+))?", text_norm)
-    if bulletin_match and bulletin_match.group(1):
-        bulletin_no = int(bulletin_match.group(1))
+    results = []
+    for section in sections:
+        cards = section.select(".panel-body") or [section]
+        for card in cards:
+            parsed = _parse_cyclone_card(card, now)
+            if parsed:
+                results.append(parsed)
 
-    local_names: list[str] = []
-    for match in re.finditer(
-        r"(?:Tropical Depression|Tropical Storm|Severe Tropical Storm|Typhoon|Super Typhoon)\s+\"?([A-Z][A-Za-z]+)\"?",
-        text_norm,
-    ):
-        name = match.group(1)
-        if name.lower() not in {"bulletin", "warning", "advisory", "information"}:
-            local_names.append(name)
+    if results:
+        cache[key] = results
+        return results
 
-    if not local_names:
-        # Neither the "No Active Tropical Cyclone" marker nor a cyclone name
-        # matched. A wording or markup change would look identical to this,
-        # so caching [] here would read as "no typhoon" for the cache TTL.
-        return failure_result(
-            "PAGASA",
-            PAGASA_TC_BULLETIN_URL,
-            "PAGASA tropical cyclone bulletin format was not recognized: "
-            "neither the 'no active cyclone' marker nor a cyclone name matched.",
-            data_status=DATA_STATUS_INDETERMINATE,
-            license=PAGASA_LICENSE,
-            results=[],
-        )
-
-    seen = set()
-    unique_names: list[str] = []
-    for name in local_names:
-        if name.lower() not in seen:
-            seen.add(name.lower())
-            unique_names.append(name)
-
-    results: list[dict] = []
-    for name in unique_names:
-        category_match = re.search(
-            r"(Tropical Depression|Tropical Storm|Severe Tropical Storm|Super Typhoon|Typhoon)\s+\"?"
-            + re.escape(name),
-            text_norm,
-        )
-        category = category_match.group(1) if category_match else "Tropical Cyclone"
-
-        wind_match = re.search(
-            r"maximum (?:sustained )?winds of\s*([\d.,]+)\s*(?:km/?h|kph)", text_norm, re.IGNORECASE
-        )
-        max_winds = None
-        if wind_match:
-            try:
-                max_winds = float(wind_match.group(1).replace(",", ""))
-            except ValueError:
-                max_winds = None
-
-        within_par = bool(
-            re.search(r"inside (?:the )?PAR|within (?:the )?PAR", text_norm, re.IGNORECASE)
-        )
-
-        signal_numbers: dict[str, int] = {}
-        for signal_match in re.finditer(
-            r"(?:TCWS|Signal)\s*(?:No\.)?\s*([1-5])[^.]*?:?\s*([A-Z][A-Za-z,\s.-]{3,120})",
-            text_norm,
-        ):
-            try:
-                level = int(signal_match.group(1))
-                area = signal_match.group(2).strip().rstrip(".,;")
-                if area and len(area) < 200:
-                    signal_numbers[area[:100]] = level
-            except ValueError:
-                continue
-
-        typhoon = Typhoon(
-            local_name=name,
-            international_name=None,
-            category=category,
-            max_winds_kph=max_winds,
-            within_par=within_par,
-            signal_numbers=signal_numbers,
-            bulletin_datetime=_now(),
-        )
-        results.append(
-            {
-                **typhoon.model_dump(mode="json"),
-                "bulletin_number": bulletin_no,
-                "source": "PAGASA",
-                "bulletin_url": PAGASA_TC_BULLETIN_URL,
-                "data_retrieved_at": _now().isoformat(),
-            }
-        )
-
-    cache[key] = results
-    return results
+    return failure_result(
+        "PAGASA",
+        PAGASA_TC_BULLETIN_URL,
+        "PAGASA's current cyclone bulletin was not recognized or did not verify its validity.",
+        data_status=DATA_STATUS_INDETERMINATE,
+        license=PAGASA_LICENSE,
+        results=[],
+    )
 
 
 @mcp.tool(
@@ -536,71 +688,74 @@ async def get_active_typhoons() -> list[dict] | dict:
     },
 )
 async def get_weather_alerts(region: str | None = None) -> list[dict] | dict:
-    """Get active PAGASA weather alerts and advisories.
+    """Read current public warnings published by PAGASA.
 
-    The PAGASA homepage embeds alert names such as "Heavy Rainfall
-    Warning" in its navigation menu and breadcrumbs, as well as in real
-    active-warning sections. This tool reliably detects the "No Active
-    Warnings" state, but it cannot yet isolate a real active warning from
-    that navigation text. To avoid a fabricated advisory, this tool
-    returns a bare empty list only for the confirmed "no active warnings"
-    marker. For real-time advisories, call bagong.pagasa.dost.gov.ph
-    directly.
-    Examples:
-
-      get_weather_alerts()              no region argument
-      get_weather_alerts(region="NCR")  region only changes the cache key
-
-    On failure, when the PAGASA homepage is unreachable, this tool
-    returns data_status "unavailable", upstream_error: true, results: [],
-    and the real error in caveats. When the page is reachable but the "no
-    active warnings" marker does not match, this tool returns data_status
-    "indeterminate" instead of guessing, and never caches that response.
-
-    Args:
-        region: For example "NCR", "Region VII", "CALABARZON". None returns all.
-
-    Returns: a bare empty list on the confirmed "no active warnings" state,
-    or the failure dict above on an outage or an unrecognized page.
+    Active warning records carry their affected areas, issue time, expiry
+    and source URL. An optional region matches explicit area descriptions.
+    An empty filtered result means the feed contained no matching record.
+    Refer to PAGASA for warnings published outside the public alert feed.
     """
-    key = cache_key({"endpoint": "alerts", "region": region})
+    key = cache_key({"endpoint": "alerts"})
     cache = CACHES["pagasa_alerts"]
+    now = _now()
     if key in cache:
-        return cache[key]
+        records = cache[key]
+        if not records or all(
+            datetime.fromisoformat(warning["expires_at"]) > now for warning in records
+        ):
+            return _filter_warnings(records, region)
+        cache.pop(key, None)
 
     try:
         response = await fetch_with_retry(CLIENT, "GET", PAGASA_MAIN_URL)
         response.raise_for_status()
+        page_error = None
     except Exception as exc:
         log_stderr(f"get_weather_alerts error: {exc}")
-        return failure_envelope(
-            "PAGASA",
-            PAGASA_MAIN_URL,
-            f"PAGASA homepage unavailable ({type(exc).__name__}: {exc}). "
-            "Alert state unknown — this is an upstream failure, not 'no active warnings'.",
-            license=PAGASA_LICENSE,
-        )
+        page_error = type(exc).__name__
+    else:
+        page = BeautifulSoup(response.text, "lxml")
+        panels = page.select(".active-alerts")
+        if panels and all(
+            any(
+                _NO_WARNINGS == " ".join(node.get_text(" ", strip=True).lower().split())
+                for node in panel.select(".no-active-warnings")
+            )
+            for panel in panels
+        ):
+            cache[key] = []
+            return []
 
-    soup = BeautifulSoup(response.text, "lxml")
-    text = soup.get_text(" ", strip=True)
-    text_norm = re.sub(r"\s+", " ", text)
+    try:
+        async with asyncio.timeout(8):
+            records, complete = await fetch_cap_alerts(now)
+    except Exception as exc:
+        log_stderr(f"get_weather_alerts CAP error: {exc}")
+        detail = f"{type(exc).__name__}: {exc}"
+    else:
+        if complete and records:
+            cache[key] = records
+            return _filter_warnings(records, region)
+        detail = "The CAP documents did not verify any active warning."
 
-    if re.search(r"No\s+Active\s+Warnings?", text_norm, re.IGNORECASE):
-        cache[key] = []
-        return []
-
-    # Only the explicit "No Active Warnings" marker proves the negative.
-    # PAGASA homepage embeds alert names ("Heavy Rainfall Warning", "Flood
-    # Advisory", "Gale Warning") in its nav menu, breadcrumbs, and footer
-    # alongside any genuinely active alerts, so a reachable page with no
-    # marker match is not proof of "no active warnings" either. Caching []
-    # here would read as a real all-clear for the cache TTL. Same rule
-    # get_active_typhoons applies to its own "no active cyclone" marker.
     return failure_result(
         "PAGASA",
-        PAGASA_MAIN_URL,
-        "PAGASA homepage format was not recognized: the 'no active warnings' marker did not match.",
-        data_status=DATA_STATUS_INDETERMINATE,
+        CAP_FEED_URL,
+        f"Warning state could not be verified. Homepage: {page_error or 'no confirmed marker'}. "
+        f"CAP feed: {detail}",
+        data_status=DATA_STATUS_UNAVAILABLE if page_error else DATA_STATUS_INDETERMINATE,
         license=PAGASA_LICENSE,
         results=[],
     )
+
+
+def _filter_warnings(records: list[dict], region: str | None) -> list[dict]:
+    if not region:
+        return records
+    wanted = (normalize_region(region) or "").casefold()
+    return [
+        warning
+        for warning in records
+        if any((normalize_region(area) or "").casefold() == wanted for area in warning["areas"])
+        or wanted in warning["psgc_codes"]
+    ]
