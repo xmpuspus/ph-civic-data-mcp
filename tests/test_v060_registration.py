@@ -4,9 +4,8 @@ Before v0.6.0 only main() called _register_tools(), so `fastmcp inspect` and
 any library import saw 1 tool of 29. inspect imports the module and never calls
 main(), which is why the discrepancy hid for five releases.
 
-These assert the invariant (a bare import equals an explicitly-registered
-import), not a literal count. The literal 32 is pinned in CI and in
-release-smoke, where a drifting number is the point.
+These checks compare a bare import with explicit registration. CI and
+release-smoke also check the expected tool count for each release.
 """
 
 from __future__ import annotations

@@ -614,9 +614,9 @@ async def flag_infra_anomalies(
     """Flag PhilGEPS infrastructure projects that warrant further review by
     cross-referencing PHIVOLCS earthquakes and PAGASA typhoon footprints.
 
-    This tool emits heuristic anomaly indicators, not accusations. Every
-    flagged item ships with the rule that fired and a disclaimer noting that
-    patterns may have legitimate explanations.
+    Each flagged item includes the rule and its evidence. The response
+    includes one disclaimer for the entire list. Review the original records
+    before drawing conclusions because patterns can have legitimate explanations.
 
     Heuristic rules:
     - duplicate_titles_same_agency: same agency files multiple notices with

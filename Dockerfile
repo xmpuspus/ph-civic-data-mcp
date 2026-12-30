@@ -10,8 +10,8 @@ COPY --from=ghcr.io/astral-sh/uv:0.9.8@sha256:08f409e1d53e77dfb5b65c788491f8ca70
 
 WORKDIR /app
 
-# uv.lock pins every transitive dependency. --frozen fails the build instead
-# of silently re-resolving if the lockfile ever drifts from pyproject.toml.
+# --frozen installs from uv.lock without updating it. CI checks for drift
+# from pyproject.toml with uv lock --check.
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
 

@@ -4,6 +4,16 @@ All notable changes to `ph-civic-data-mcp` are recorded here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Documentation and source metadata
+
+- Pin the client examples to 1.0.0 and add Docker startup and connection checks.
+- Show how to trace one award from a quarterly export to a DPWH project.
+- Clarify warning coverage, missing observations and the limits of procurement totals.
+- Report the one-hour DPWH cache and per-call profile assembly in the source catalog.
+- Compare the tool reference with MCP discovery during offline tests.
+
 ## [1.0.0] - 2026-12-30
 
 ### Local accounts, allotments and public contracts

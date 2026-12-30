@@ -1,8 +1,8 @@
 """Print the README source table from SOURCE_CATALOG.
 
 Run this after any change to SOURCE_CATALOG and paste the output between the
-source-matrix markers in README.md. It never hand-types a row, so the table
-cannot drift from the server's own source list.
+source-matrix markers in README.md. The discovery tests compare the table
+with this rendering.
 
     ./.venv/bin/python3 scripts/render_source_matrix.py
 """
@@ -30,9 +30,9 @@ WHAT_IT_GIVES: dict[str, str] = {
     "Area profile (auto-stitch)": "Place profile with optional sections and sourced figures",
     "NASA POWER": "Daily solar irradiance and climate at any point",
     "Open-Meteo air quality": "PM2.5, PM10, NO2, SO2, O3, CO, and AQI",
-    "Open-Meteo flood forecast": "Daily river discharge forecast (GloFAS model) for the nearest river cell",
+    "Open-Meteo flood forecast": "Daily GloFAS river discharge forecast for the nearest river cell",
     "NASA MODIS NDVI": "NDVI and EVI vegetation indices at any point",
-    "USGS FDSN": "Philippine-region earthquakes, cross-checked against PHIVOLCS",
+    "USGS FDSN": "Independent earthquake feed for comparison with PHIVOLCS",
     "NOAA IBTrACS": "Historical tropical cyclone tracks through the Philippine AOR",
     "World Bank Open Data": "Philippine macroeconomic indicators",
     "HDX": "Humanitarian dataset search, with a per-dataset license",

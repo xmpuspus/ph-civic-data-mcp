@@ -423,16 +423,14 @@ async def get_earthquake_bulletin(bulletin_url: str) -> dict:
 
     Parses the bulletin page PHIVOLCS publishes for one event: magnitude,
     depth, location, date and time, and per-municipality intensity reports.
-    Give the bulletin_url a prior get_latest_earthquakes call returned. A
-    hand-built or off-host URL is refused before any fetch is attempted. Examples:
+    Pass the bulletin_url from a get_latest_earthquakes record. Use the
+    original link because bulletin filenames vary. Examples:
 
-      get_earthquake_bulletin("https://phivolcs.dost.gov.ph/index.php")  # real bulletin URL shape
+      get_earthquake_bulletin(event["bulletin_url"])
 
-    On failure: an empty, malformed, or non-PHIVOLCS bulletin_url, or a 404
-    on the page itself, returns a dict with url, source, caveats, and
-    data_retrieved_at only, with no data_status, upstream_error, magnitude,
-    or location fields. A fetch that raises an exception sets data_status
-    "unavailable" and upstream_error true.
+    On failure: a rejected URL returns "invalid_request". HTTP 404 returns
+    "empty". An unreadable bulletin can return "indeterminate". A transport
+    failure returns "unavailable". Read caveats for the source problem.
 
     Args:
         bulletin_url: Full URL returned by get_latest_earthquakes.bulletin_url.

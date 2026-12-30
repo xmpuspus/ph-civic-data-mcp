@@ -1,6 +1,8 @@
 """Offline MCP discovery and publication metadata checks for the 1.0 release."""
 
+import ast
 import json
+import re
 import runpy
 from pathlib import Path
 
@@ -115,3 +117,38 @@ def test_readme_source_matrix_matches_the_server_catalog():
     assert " | See source | " in rows["PSGC"]
     assert "bid ceilings" in rows["PhilGEPS notices / infra"]
     assert "optional sections" in rows["Area profile (auto-stitch)"]
+
+
+async def test_reference_matches_mcp_discovery():
+    reference = (ROOT / "docs" / "tool-reference.md").read_text(encoding="utf-8")
+    sections = re.split(r"^### ([a-z_]+)$", reference, flags=re.MULTILINE)
+    headings = sections[1::2]
+    assert len(headings) == len(set(headings)), "Duplicate tool heading"
+
+    async with Client(mcp) as client:
+        tools = {tool.name: tool.input_schema for tool in await client.list_tools()}
+        prompts = await client.list_prompts()
+        resources = await client.list_resources()
+
+    assert set(headings) == tools.keys()
+    for name, section in zip(headings, sections[2::2], strict=True):
+        signature = re.search(r"```python\n(.*?)\n```", section, re.DOTALL)
+        assert signature, f"Missing signature for {name}"
+        function = ast.parse(f"def {signature[1]}:\n    pass").body[0]
+        assert function.name == name
+        arguments = [arg.arg for arg in function.args.args]
+        schema = tools[name]
+        assert arguments == list(schema["properties"]), name
+        required = len(arguments) - len(function.args.defaults)
+        assert set(arguments[:required]) == set(schema.get("required", [])), name
+        for arg, value in zip(arguments[required:], function.args.defaults, strict=True):
+            assert ast.literal_eval(value) == schema["properties"][arg]["default"], (name, arg)
+
+    prompt_table = reference.split("## Prompts\n")[1].split("## Resources\n")[0]
+    resource_table = reference.split("## Resources\n")[1].split("## Response contract\n")[0]
+    assert set(re.findall(r"^\| `([^`]+)`", prompt_table, re.MULTILINE)) == {
+        prompt.name for prompt in prompts
+    }
+    assert set(re.findall(r"^\| `([^`]+)`", resource_table, re.MULTILINE)) == {
+        str(resource.uri) for resource in resources
+    }

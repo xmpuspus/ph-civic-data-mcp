@@ -3,13 +3,13 @@
 <!-- mcp-name: io.github.xmpuspus/ph-civic-data-mcp -->
 
 Find a Philippine place, compare its statistics and follow the figures back to their sources.
-The server gives 47 read-only MCP tools over stdio.
+Version **1.0.0** gives you 47 read-only tools, three prompts and two resources over stdio.
+
+[Walkthroughs](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/README.md) · [Tool reference](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/tool-reference.md) · [Release files](https://github.com/xmpuspus/ph-civic-data-mcp/releases/tag/v1.0.0)
 
 [![PyPI](https://img.shields.io/pypi/v/ph-civic-data-mcp.svg)](https://pypi.org/project/ph-civic-data-mcp/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Glama AAA](https://glama.ai/mcp/servers/xmpuspus/ph-civic-data-mcp/badges/score.svg)](https://glama.ai/mcp/servers/xmpuspus/ph-civic-data-mcp)
-[![MCP Registry](https://img.shields.io/badge/MCP%20Registry-io.github.xmpuspus%2Fph--civic--data--mcp-blue)](https://registry.modelcontextprotocol.io/v0.1/servers?search=ph-civic-data-mcp)
 
 Try “What share of Tacloban families lived below the poverty line in 2025?”
 The answer is **3.5% of families**. The rate for people is **6.2%**.
@@ -21,23 +21,19 @@ Specific allegations need separate evidence and corroboration.
 
 ## Install
 
-Every client below runs the same package, `uvx ph-civic-data-mcp`, over
-stdio.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and make sure your MCP client can find `uvx`.
+For Claude Desktop, open the [1.0.0 desktop extension](https://github.com/xmpuspus/ph-civic-data-mcp/releases/download/v1.0.0/ph-civic-data-mcp-1.0.0.mcpb)
+or use the configuration below. The extension also runs the pinned PyPI package with `uvx`.
+Use one setup per client.
 
-[![Add to Cursor](https://img.shields.io/badge/Add%20to-Cursor-000000?logo=cursor)](cursor://anysphere.cursor-deeplink/mcp/install?name=ph-civic-data&config=eyJjb21tYW5kIjogInV2eCIsICJhcmdzIjogWyJwaC1jaXZpYy1kYXRhLW1jcCJdfQ==)
-[![Add to VS Code](https://img.shields.io/badge/Add%20to-VS%20Code-007ACC?logo=visualstudiocode)](https://insiders.vscode.dev/redirect/mcp/install?name=ph-civic-data&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22ph-civic-data-mcp%22%5D%7D)
-[![Install via Smithery](https://img.shields.io/badge/Install%20via-Smithery-blueviolet)](https://smithery.ai/server/ph-civic-data-mcp)
-[![Add via Claude Code](https://img.shields.io/badge/Add%20via-Claude%20Code-D97757?logo=anthropic)](https://code.claude.com/docs/en/mcp)
-
-**Claude Desktop.** Add this to `claude_desktop_config.json`, which you can find at
-`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS:
+**Claude Desktop and Cursor** use the same entry in `claude_desktop_config.json` and `.cursor/mcp.json`, respectively.
 
 ```json
 {
   "mcpServers": {
     "ph-civic-data": {
       "command": "uvx",
-      "args": ["ph-civic-data-mcp"]
+      "args": ["ph-civic-data-mcp==1.0.0"]
     }
   }
 }
@@ -46,29 +42,16 @@ stdio.
 **Claude Code.**
 
 ```bash
-claude mcp add ph-civic-data -- uvx ph-civic-data-mcp
+claude mcp add ph-civic-data -- uvx ph-civic-data-mcp==1.0.0
 ```
 
-**Codex.** Client check dated 2026-09-03.
+**Codex**
 
 ```bash
-codex mcp add ph-civic-data -- uvx ph-civic-data-mcp
+codex mcp add ph-civic-data -- uvx ph-civic-data-mcp==1.0.0
 ```
 
-**Cursor.** Add this to `mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "ph-civic-data": {
-      "command": "uvx",
-      "args": ["ph-civic-data-mcp"]
-    }
-  }
-}
-```
-
-**VS Code.** Add this to `.vscode/mcp.json`:
+**VS Code** reads `.vscode/mcp.json`.
 
 ```json
 {
@@ -76,25 +59,33 @@ codex mcp add ph-civic-data -- uvx ph-civic-data-mcp
     "ph-civic-data": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["ph-civic-data-mcp"]
+      "args": ["ph-civic-data-mcp==1.0.0"]
     }
   }
 }
 ```
 
-**Docker.** Build once, then run with `-i` for stdio:
+**Docker** builds from the checkout. Run these commands from the repository root.
 
 ```bash
 docker build -t ph-civic-data-mcp .
+docker run --rm -i ph-civic-data-mcp
 ```
 
-The image runs as a non-root user and ships a healthcheck.
+For a client configuration, use `docker` as the command and `["run", "--rm", "-i", "ph-civic-data-mcp"]` as the arguments.
+The container runs as a non-root user. Its health check imports the server module.
+Starting the server in a terminal leaves it waiting for MCP messages on standard input.
+
+**Check the connection.** Restart the client and ask it to call `get_data_freshness()`.
+For the pinned release, look for `server_version` of `1.0.0`, `tool_count` of 47
+and `psgc_release.psgc_edition` of `2026-Q3`. If the client cannot find `uvx`,
+set the command to its full path.
 
 ## What can I ask?
 
 Start with `get_area_profile` for a place or `compare_areas` for two to five places.
 Give a parent name or a PSGC code if a name has several matches.
-The [geography index](docs/psgc.md) includes barangays and the Negros Island Region.
+The [geography index](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/psgc.md) includes barangays and the Negros Island Region.
 
 ### Get a place at a glance
 
@@ -117,12 +108,12 @@ Regional inflation describes a region. Use the published location and period in 
 
 ### Check hazards near a place
 
-- "Any earthquakes near Legazpi in the last day?" `get_latest_earthquakes`
+- "Which recent earthquakes were within 50 km of Legazpi?" `get_latest_earthquakes(center_lat=13.14, center_lon=123.74, radius_km=50)`
 - "Read the full PHIVOLCS bulletin for that quake." `get_earthquake_bulletin`
 - "What is Mayon's current alert level?" `get_volcano_status`
 - "Is a typhoon active in the Philippine area right now?" `get_active_typhoons`
 - "Cross-check that quake against the USGS global feed." `get_usgs_earthquakes_ph`
-- "What is the river flood outlook for Cagayan de Oro this week?" `get_flood_forecast`
+- "What river discharge does the model forecast near Cagayan de Oro this week?" `get_flood_forecast`
 - "Which storm tracks passed near this point in 2025?" `get_historical_typhoons_ph`
 
 ### Follow contracts and local accounts
@@ -182,13 +173,13 @@ Every HDX dataset carries its own license. Read `license_id` before reuse.
 Three MCP prompts pre-write the multi-step work, so a client can offer them
 as slash commands or starting points.
 
-- `area_briefing(location)` composes a full place briefing.
+- `area_briefing(location, language="en")` composes a full place briefing.
 - `infra_accountability_scan(area)` walks the procurement review path.
 - `psa_data_explorer(topic)` drives the search, describe, query loop.
 
 One tool answers questions about the server itself. `get_data_freshness`
 reports the running version, the tool count, every source with its cache
-window and license, HTTP results and cache settings. The `observation_health` field tracks validated reads in the current process.
+window and license, HTTP results and cache settings. The `observation_health` field covers validated profile and local data reads in this process.
 
 Two MCP resources carry context a client can read without a tool call.
 
@@ -200,7 +191,8 @@ Full signatures, arguments, and limits for all 47 tools:
 
 ## A city comparison with sources
 
-Use these calls in an MCP client. The example reads the local survey tables without a network request.
+These examples use Python notation for MCP tool names and arguments. The client calls the server.
+The [walkthrough](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/README.md) shows the JSON arguments and how to read the export.
 
 ```python
 get_local_indicators("Tacloban", metrics=["poverty_incidence_pct"])
@@ -223,12 +215,12 @@ Use `en`, `fil` or `ceb` for a short briefing. The field names stay the same.
 Run the importer once on the machine that runs the server.
 
 ```bash
-uvx --from ph-civic-data-mcp ph-civic-procurement-cache --year 2025
+uvx --from ph-civic-data-mcp==1.0.0 ph-civic-procurement-cache --year 2025
 ```
 
 The eight quarterly files produced a local index of about 550 MB in December 2026.
 Set `PH_CIVIC_PROCUREMENT_ARCHIVE` to use the same custom folder in the importer and server.
-The package excludes the archive.
+The package excludes the archive. See the [import and award walkthrough](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/local-data.md#trace-an-award-to-a-project) for a single-quarter example.
 
 ```python
 query_procurement_archive(year=2025, quarter=1, source_system="mPhilGEPS",
@@ -248,49 +240,50 @@ Check the status of each requested block before interpreting a missing value.
 
 | `data_status` | Meaning |
 |---|---|
-| `success` | The source returned a value, with its provenance. |
+| `success` | The request produced a usable result. Individual sections can still have gaps. |
 | `empty` | The source did not return a row for this request. |
 | `unavailable` | The source failed to respond, or sent an unreadable body. |
 | `indeterminate` | The source answered, but the server cannot trust the result. |
 | `invalid_request` | The caller sent a bad argument. Fix the argument named in `caveats`. |
 
-A partial profile can still contain useful observations. Check `blocks`, `caveats` and each metric's own source.
+When `partial` is true, individual observations can still be useful. Check `blocks`, `caveats` and each metric's own source.
 
 ## Sources and freshness
 
-The table below comes straight from `SOURCE_CATALOG` in `server.py`, through
-`scripts/render_source_matrix.py`, so it cannot drift from what the server
-actually reports.
+The catalog has 26 entries, including tools that combine several sources.
+A cache lifetime limits reuse of a response. Check the observation period for the age of the figure.
+The discovery test compares this table with the output of `scripts/render_source_matrix.py`.
 
 <!-- source-matrix:start -->
 | Source | What it gives | Freshness | Cache TTL | License |
 |---|---|---|---|---|
 | PSGC | Place codes and names, region down to barangay | Bundled 2026 Q3 classification as of 30 September 2026 | See source | PSA via PSGC API, CC BY 4.0 unless indicated |
-| PSA local statistics | Family and population poverty and annual employment | Bundled 2025 poverty report and selected annual LFS releases for 2024 and 2025 | See source | PSA, CC BY 4.0 unless indicated |
+| PSA local statistics | Family and population poverty and annual employment | Bundled 2025 poverty report and selected 2024 and 2025 annual LFS data | See source | PSA, CC BY 4.0 unless indicated |
 | PSA small area poverty | Estimated poverty among people with 90% intervals | Municipal estimates for 2018, 2021 and 2023 when covered | 24 h | PSA via BetterGov PlaceCheck, see provider terms |
 | DBM COMPASS | National Tax Allotments by fiscal year | Fiscal years 2022 to 2027 in the FY 2027 workbook | 24 h | DBM public data, see COMPASS terms |
 | COA financial statements | Reported LGU revenue, expenses, assets and liabilities | Available LGU fiscal years vary by statement | 24 h | COA via BetterGov Audits, see provider terms |
-| PhilGEPS archives and awards | Historical procurement rows and award references | Awards on request, quarter files from locally installed snapshots | See source | PhilGEPS public data, see source terms |
-| DPWH projects | Contract details and reported progress | Project progress as published by the source | See source | DPWH and BetterGov, see source terms |
+| PhilGEPS archives and awards | Historical procurement rows and award references | Award details cached for 1 h, locally installed exports by quarter | See source | PhilGEPS public data, see source terms |
+| DPWH projects | Contract details and reported progress | Check the source date for reported progress | 1 h | DPWH and BetterGov, see source terms |
 | PHIVOLCS earthquakes | Earthquake events and full bulletins | 5-minute table refresh; bulletins published per event | 5 min | Public, PHIVOLCS public bulletin pages |
 | PHIVOLCS volcanoes | Alert level and bulletin per monitored volcano | Daily bulletins per active volcano | 30 min | Public, PHIVOLCS public bulletin pages |
 | PAGASA forecast | 10-day weather forecast, with an Open-Meteo fallback | Issued twice daily; Open-Meteo updates hourly | 1 h | Open-Meteo CC-BY 4.0 / PAGASA terms |
-| PAGASA typhoons | Active typhoon bulletins and weather alerts | Bulletin every 3-6 hours when storms are active | 10 min | Public, PAGASA bulletin pages |
+| PAGASA typhoons | Active typhoon bulletins and weather alerts | Cyclone bulletins cached for 10 min. Weather alerts recheck the homepage. | 10 min | Public, PAGASA bulletin pages |
 | PhilGEPS notices / infra | Procurement notices, the infra subset, bid ceilings | Latest ~100 bid notices, refreshed every 6h | 6 h | Public, PhilGEPS open notice listing |
 | PSA OpenSTAT | Population, poverty, CPI, labor, health, and the full statistical catalog | Per-table vintage. Population: 2024 Census of Population (reference date 2024-07-01), with 2010, 2015 and 2020 by year. Family poverty incidence: see reference_year in the full-year result. CPI/inflation: latest published month (lagged). Labor Force Survey: monthly, annual summary preferred within the latest available year. Health (1D): per-indicator. | 24 h | PSA Open Data terms |
-| Area profile (auto-stitch) | Place profile with optional sections and sourced figures | Composed live from PSGC + PSA + PhilGEPS + PHIVOLCS + PAGASA; each block carries its own reference period | 1 h | Public, PSA OpenSTAT, PSGC, PhilGEPS, PHIVOLCS, PAGASA |
+| Area profile (auto-stitch) | Place profile with optional sections and sourced figures | Built per request. Each section uses its own source period and cache. | See source | See each source, including COA via BetterGov for financial statements |
 | NASA POWER | Daily solar irradiance and climate at any point | Daily, ~3-day latency | 24 h | Public domain (NASA) |
 | Open-Meteo air quality | PM2.5, PM10, NO2, SO2, O3, CO, and AQI | Hourly | 15 min | Open-Meteo CC-BY 4.0 |
-| Open-Meteo flood forecast | Daily river discharge forecast (GloFAS model) for the nearest river cell | Daily GloFAS model run | 1 h | Open-Meteo CC-BY 4.0 |
-| NASA MODIS NDVI | NDVI and EVI vegetation indices at any point | 16-day composite, ~14-day latency | 24 h | Public domain (NASA / ORNL) |
-| USGS FDSN | Philippine-region earthquakes, cross-checked against PHIVOLCS | Real-time global feed | 10 min | Public domain (USGS) |
+| Open-Meteo flood forecast | Daily GloFAS river discharge forecast for the nearest river cell | Daily GloFAS model run | 1 h | Open-Meteo CC-BY 4.0 |
+| NASA MODIS NDVI | NDVI and EVI vegetation indices at any point | Historical 16-day composites. Terra observations ended on 1 December 2026. | 24 h | Public domain (NASA / ORNL) |
+| USGS FDSN | Independent earthquake feed for comparison with PHIVOLCS | Real-time global feed | 10 min | Public domain (USGS) |
 | NOAA IBTrACS | Historical tropical cyclone tracks through the Philippine AOR | Annual update | 24 h | Public domain (NOAA) |
 | World Bank Open Data | Philippine macroeconomic indicators | Annual; lag varies by indicator | 24 h | World Bank Open Data CC-BY 4.0 |
-| HDX | Humanitarian dataset search, with a per-dataset license | Per-dataset metadata_modified; the catalog is searched fresh each query | 6 h | HDX (Humanitarian Data Exchange) CKAN API, per-dataset license |
+| HDX | Humanitarian dataset search, with a per-dataset license | Per-dataset metadata_modified. Repeat searches can use cached results. | 6 h | HDX (Humanitarian Data Exchange) CKAN API, per-dataset license |
 | Official Gazette RSS | Proclamations, memorandum circulars, and other government issuances | Publisher-provided dates in the RSS feed; update cadence is not guaranteed | 20 min | Public, Official Gazette government record, RA 8293 section 176 default |
 | PAGASA public files | Raw advisory, bulletin, and storm surge PDF file listing | weather_advisory updates about every 6 hours; bulletin only while a cyclone is active; stormsurge has not published since 2019-12-02 | 15 min | PAGASA public files (pubfiles.pagasa.dost.gov.ph), government record |
 | PSIC | Industrial classification code lookup, by code prefix or description | PSIC revisions change on the order of years | 24 h | PSA Philippine Standard Industrial Classification (PSIC), CC BY 4.0 |
-| COMELEC 2025 election results | Precinct-level vote tallies, region down to barangay | Archive frozen 2025-05-16 10:00:09 AM; a fixed public record, not a live feed | 24 h | Public, COMELEC 2025 election results archive |
+| COMELEC 2025 election results | Precinct-level vote tallies, region down to barangay | Archive frozen 2025-05-16 10:00:09 AM | 24 h | Public, COMELEC 2025 election results archive |
+
 <!-- source-matrix:end -->
 
 Terra stopped collecting new observations on December 1, 2026. The historical
@@ -301,49 +294,42 @@ and the [LP DAAC announcement](https://forum.earthdata.nasa.gov/viewtopic.php?t=
 
 `PAGASA_API_TOKEN` is optional. The forecast tool uses Open-Meteo when the token is absent.
 Give latitude and longitude for a point outside the coordinate index.
+
+The warning tool reads the PAGASA homepage on each call. An explicit empty warning panel takes precedence over
+the fallback feed. The cyclone listing has its own ten-minute cache. A missing or ambiguous warning match
+leaves coverage uncertain. Read the [warning limits](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/tool-reference.md#get_weather_alerts).
+
 For emergency decisions, check the official [PAGASA](https://bagong.pagasa.dost.gov.ph/) and [PHIVOLCS](https://www.phivolcs.dost.gov.ph/) bulletins.
 
 The 2024 census is the default. The poverty extract covers 2021, 2023 and 2025 where published.
 Local employment coverage varies by area. Municipal poverty estimates refer to people and include 90% confidence intervals.
-The [data notes](docs/local-data.md) explain the scope and attribution.
+The [data notes](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/local-data.md) explain the scope and attribution.
 
 ## Development
 
 ```bash
 git clone https://github.com/xmpuspus/ph-civic-data-mcp
 cd ph-civic-data-mcp
-uv sync --extra dev
-
-# Offline tests, exactly what CI runs
+uv sync --locked --extra dev
 uv run pytest -m "not live"
-
-# Live tests against real upstreams; the weekly workflow runs these every Monday
-uv run pytest -m live
-
-# Lint and format check
 uv run ruff check .
 uv run ruff format --check .
-
-# Build and validate
+uv run python -I scripts/check_installed.py
 uv build
-uvx twine check dist/*
+uvx twine check dist/*.whl dist/*.tar.gz
 ```
 
-CI runs the offline suite on Python 3.11, 3.12, 3.13, and 3.14, plus Ruff
-lint, Ruff format, a build, and a fresh-process check that a bare import
-exposes all 47 tools. CI action refs are pinned to a commit SHA, not a
-floating tag.
-
-The `docker build` step above produces a non-root image with a healthcheck.
-The server pins `fastmcp>=4.0.0,<5.0.0`, currently 4.0.2 on MCP SDK 2.1.1.
+The offline suite covers Python 3.11 through 3.14 in CI. Use `uv run pytest -m live` for network checks.
+Keep skipped sources separate from successful observations.
+The project needs `fastmcp>=4.2.12,<5.0.0`. See the [maintainer guide](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/maintainers.md)
+for registration, data updates and the [release procedure](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/releasing.md).
 
 ## More
 
 - **[docs/tool-reference.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/tool-reference.md)** for all 47 tools
 - **[CHANGELOG.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/CHANGELOG.md)** for release history
 - **[docs/SUBMISSIONS.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/SUBMISSIONS.md)** for directory listings
-- **[docs/fastmcp-4-evaluation.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/fastmcp-4-evaluation.md)** for the
-  FastMCP 4 upgrade decision
+- **[docs/fastmcp-4-evaluation.md](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/fastmcp-4-evaluation.md)** for the original migration review
 - Issues and pull requests: [github.com/xmpuspus/ph-civic-data-mcp](https://github.com/xmpuspus/ph-civic-data-mcp)
 
 MIT licensed. Built by Xavier Puspus. Not affiliated with PSA, PHIVOLCS,
