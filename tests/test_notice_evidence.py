@@ -128,3 +128,11 @@ async def test_region_numerals_match_whole_tokens_in_search_and_summary(listing)
     assert (await philgeps.get_procurement_summary(region="Region VII"))["total_count"] == 2
     assert philgeps._infer_region("Municipal Government - Caraga") is None
     assert philgeps._infer_region("DPWH - CARAGA") == "CARAGA"
+
+
+def test_region_number_takes_precedence_over_name_and_title():
+    for number in ["I", "IV-A", "VI", "VII", "VIII", "XI", "XIII"]:
+        agency = f"Municipality of Caraga Region {number}"
+        for requested in ["region xiii (caraga)", "caraga", "region xiii"]:
+            assert philgeps._matches_region(requested, "", agency, "Caraga") == (number == "XIII")
+            assert not philgeps._matches_region(requested, "Region XI", agency)

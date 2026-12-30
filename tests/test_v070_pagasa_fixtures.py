@@ -481,3 +481,21 @@ async def test_weather_timestamp_point_and_missing_measurements(monkeypatch):
     assert result["forecast_issued"] and len(result["days"]) == 1
     assert result["days"][0]["rainfall_mm"] == 0
     assert result["source_url"].startswith("https://tenday.pagasa.dost.gov.ph")
+
+
+async def test_tenday_requires_agreement_of_all_supplied_identifiers(monkeypatch):
+    place = await pagasa_module.exact_place("Municipality of Calamba")
+    row = {"municipality": "Calamba", "province": "Misamis Occidental"}
+    assert not await pagasa_module._tenday_matches(dict(row, city="Calamba"), place)
+    for key, other in (("psgc_code", "psgc"), ("psgc", "psgc_code")):
+        for value in ("0403405000", False, ""):
+            codes = {key: place["psgc_10digit_code"], other: value}
+            assert not await pagasa_module._tenday_matches({**row, **codes}, place)
+
+    async def fetch(client, method, url, **kwargs):
+        return _json_response(method, url, row)
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", fetch)
+    for field in ("rainfall", "tmin", "tmax", "wind_speed"):
+        row["days"] = [{"date": "2026-12-03", field: True}]
+        assert await pagasa_module._pagasa_api_forecast("Calamba", 1, TOKEN, place=place) is None

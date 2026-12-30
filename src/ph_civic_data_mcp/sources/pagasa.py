@@ -170,7 +170,7 @@ def _safe_get(d: dict, key: str, idx: int) -> float | None:
     if not isinstance(arr, list) or idx >= len(arr):
         return None
     val = arr[idx]
-    if val is None:
+    if val is None or isinstance(val, bool):
         return None
     try:
         number = float(val)
@@ -217,6 +217,8 @@ async def _tenday_matches(record: dict, place: dict) -> bool:
         value is not None and not isinstance(value, str) for value in (province, city, municipality)
     ):
         return False
+    if city and place["level"] != "city":
+        return False
     if place["level"] == "province":
         if municipality or city or not province:
             return False
@@ -232,8 +234,8 @@ async def _tenday_matches(record: dict, place: dict) -> bool:
     actual = await exact_place(label)
     if not actual or actual["psgc_10digit_code"] != place["psgc_10digit_code"]:
         return False
-    code = record.get("psgc_code") or record.get("psgc")
-    return code is None or str(code) in {place.get("psgc_code"), place["psgc_10digit_code"]}
+    accepted = {place.get("psgc_code"), place["psgc_10digit_code"]}
+    return all(record.get(k) is None or str(record[k]) in accepted for k in ("psgc_code", "psgc"))
 
 
 async def _pagasa_api_forecast(
@@ -293,6 +295,9 @@ async def _pagasa_api_forecast(
         temp_max = entry.get("max_temp")
         if temp_max is None:
             temp_max = entry.get("tmax")
+        measurements = (temp_min, temp_max, rainfall, entry.get("wind_speed"))
+        if any(isinstance(v, bool) for v in measurements):
+            continue
         try:
             observation = DailyForecast(
                 date=d,

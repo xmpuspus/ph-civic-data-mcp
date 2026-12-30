@@ -45,9 +45,10 @@ def _matches_region(region: str, *fields: str) -> bool:
     aliases = names.groups() if names else (region,)
     if region in {"region xiii", "caraga"}:
         aliases = ("region xiii", "caraga")
-    # Prefer the portal's structured region over a similarly named municipality.
-    if fields and re.search(r"\bregion\s+[ivx]+(?:-[ab])?\b", fields[0], re.I):
-        fields = fields[:1]
+    # Region numbers outrank inferred names. The portal's own field wins over agency text.
+    explicit = _REGION_NUMERAL_RE.search(next(filter(None, fields[:2]), ""))
+    if explicit:
+        return "region " + explicit.group(1).casefold() in aliases
     if "caraga" in aliases and len(fields) > 1:
         if fields[0].strip():
             return fields[0].strip().casefold() == "caraga"

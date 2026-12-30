@@ -241,7 +241,10 @@ async def test_wind_signal_must_match_the_place_and_time(monkeypatch, area, expi
         assert result["active_typhoon_name"] is None
 
 
-async def test_unresolved_cap_signal_prevents_a_false_all_clear(monkeypatch):
+@pytest.mark.parametrize(
+    "event", ["Tropical Cyclone Wind Signal No. 1", "Tropical Cyclone Wind  Signal No. 1", "TCWS1"]
+)
+async def test_unresolved_cap_signal_prevents_a_false_all_clear(monkeypatch, event):
     monkeypatch.setattr(cs, "_fetch_earthquake_list", AsyncMock(return_value=_feed()))
     monkeypatch.setattr(cs, "get_active_typhoons", _empty())
     monkeypatch.setattr(cs, "get_volcano_status", _empty())
@@ -253,7 +256,7 @@ async def test_unresolved_cap_signal_prevents_a_false_all_clear(monkeypatch):
                 {
                     "issued_at": "2026-12-15T17:00:00+08:00",
                     "expires_at": "2026-12-15T21:00:00+08:00",
-                    "event": "Tropical Cyclone Wind Signal No. 1",
+                    "event": event,
                     "areas": ["Caraga"],
                 }
             ]

@@ -522,7 +522,7 @@ async def assess_area_risk(
     wind_signals = _scope_alerts(_bulletin_warnings(results["typhoons"]), places, as_of)
     for alert in active_alerts:
         event = re.fullmatch(
-            r"Tropical Cyclone Wind Signal\s*(?:No\.?\s*)?([1-5])",
+            r"(?:Tropical\s+Cyclone\s+Wind\s+Signal|TCWS)\s*(?:No\.?\s*)?([1-5])",
             alert.get("event") or "",
             re.I,
         )
@@ -536,7 +536,9 @@ async def assess_area_risk(
         blocks["typhoons"] == blocks["alerts"] == DATA_STATUS_SUCCESS
         and not results["typhoons"]
         and not any(
-            re.search(r"\b(?:tropical cyclone wind signal|tcws)\b", alert.get("event") or "", re.I)
+            re.search(
+                r"\b(?:tropical\s+cyclone\s+wind\s+signal|tcws)", alert.get("event") or "", re.I
+            )
             for alert in results["alerts"]
         )
     ):
