@@ -851,12 +851,24 @@ def main() -> int:
         headers={"User-Agent": USER_AGENT},
         follow_redirects=False,
     ) as client:
-        try:
-            index = client.get(CATALOG_URL)
-            index.raise_for_status()
-            catalog = _parse_catalog(index.text, options.year)
-        except (httpx.HTTPError, ValueError) as exc:
-            parser.exit(1, f"Could not read the official PhilGEPS export catalog: {exc}\n")
+        if options.directory is not None:
+            # A local CSV cannot assert the exact URL of a downloaded export.
+            # Retain the publisher catalog, locally_supplied flag and file digest.
+            catalog = {
+                (system, quarter): CATALOG_URL
+                for system in SOURCES
+                for quarter in range(1, 5)
+                if (
+                    options.directory / (_source_path(system, options.year, quarter) + ".csv")
+                ).is_file()
+            }
+        else:
+            try:
+                index = client.get(CATALOG_URL)
+                index.raise_for_status()
+                catalog = _parse_catalog(index.text, options.year)
+            except (httpx.HTTPError, ValueError) as exc:
+                parser.exit(1, f"Could not read the official PhilGEPS export catalog: {exc}\n")
         selected = sorted(
             (pair, url)
             for pair, url in catalog.items()
@@ -864,7 +876,7 @@ def main() -> int:
             and (options.system is None or SYSTEM_KEYS[pair[0]] == options.system)
         )
         if not selected:
-            parser.exit(1, "The catalog lists no downloads for the requested scope.\n")
+            parser.exit(1, "The requested scope did not match a source file.\n")
         systems = [system for system in SOURCES if options.system in (None, SYSTEM_KEYS[system])]
         quarters = [options.quarter] if options.quarter else list(range(1, 5))
         for system in systems:

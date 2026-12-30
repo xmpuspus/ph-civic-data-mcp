@@ -219,3 +219,90 @@ async def test_point_and_partial_weather(monkeypatch):
     assert any("Taya ng panahon" in line and "31 °C" in line for line in r["briefing"]["lines"])
     assert forecast.await_args.kwargs["latitude"] == 14.6
     assert events.await_args.kwargs["center_lon"] == 120.98
+
+
+async def test_weather_points_require_the_correct_city_identity():
+    from ph_civic_data_mcp.sources.pagasa import _forecast_point
+    from ph_civic_data_mcp.utils.geo import city_reference
+
+    for name in ("Naga City, Cebu", "San Fernando City, La Union"):
+        place = await resolve_ph_location(name)
+        assert place["matched"]
+        assert city_reference(place) is None
+        assert await _forecast_point(name) is None
+    assert await _forecast_point("Naga City") is None
+    assert await _forecast_point("City of Naga, Camarines Sur") == pytest.approx(
+        (13.6218, 123.1948)
+    )
+    assert await _forecast_point("San Fernando City, Pampanga") == pytest.approx((15.034, 120.685))
+
+
+async def test_geography_validation_and_regional_aliases():
+    from ph_civic_data_mcp.sources.cross_source import _warning_keys
+    from ph_civic_data_mcp.sources.infra import _matches_region
+    from ph_civic_data_mcp.sources.psgc import list_admin_units
+
+    assert (await resolve_ph_location("Bicol"))["psgc_10digit_code"] == "0500000000"
+    assert (await list_admin_units("bad"))["validation_error"]
+    assert (await list_admin_units(level="nonsense"))["validation_error"]
+    assert (await compare.compare_areas(["X" * 201, "Y" * 201], ["population"]))["validation_error"]
+    label = "Region VII (Central Visayas)"
+    for area in ("Region VII", "Central Visayas"):
+        assert _warning_keys(label) & _warning_keys(area)
+        assert _matches_region(label.casefold(), area)
+    assert not _matches_region(label.casefold(), "Region VIII")
+
+
+def test_award_missing_supplier_does_not_pick_up_contact():
+    from ph_civic_data_mcp.sources.contracts import _award_page
+
+    row = _award_page(
+        b"""<label>Award Notice Number: 12</label>
+        <label>Notice Reference Number: 99</label>
+        <label>Awardee:</label><label>Awardee Contact Person: Fixture Contact</label>""",
+        "12",
+    )
+    assert row["corporate_awardee"] is None
+    assert "Fixture Contact" not in str(row)
+
+
+async def test_confirmed_absence_and_national_reference_dependencies(monkeypatch):
+    empty = await compare.compare_areas(["Pateros", "Silang"], [stats.EMPLOYMENT])
+    assert empty["data_status"] == "empty" and not empty["upstream_error"]
+    assert (await autostitch.get_area_profile("Pateros", ["local_labor"]))["data_status"] == "empty"
+    assert (await resolve_ph_location("Caraga"))["level"] == "region"
+    assert (await resolve_ph_location("Caraga, Davao Oriental"))["level"] == "municipality"
+    monkeypatch.setattr(
+        autostitch,
+        "get_population_stats",
+        AsyncMock(return_value={"year": 2024, "population": 100}),
+    )
+    profile = await autostitch.get_area_profile("Tacloban", ["national_reference"])
+    assert profile["national_reference"]["poverty_gap_pct_points"] == pytest.approx(-2.9)
+
+
+def test_text_only_warnings_require_unique_places():
+    from ph_civic_data_mcp.sources.psgc import unique_area_label
+
+    assert not unique_area_label("City of Naga", "city")
+    assert unique_area_label("City of Manila", "city")
+
+
+def test_briefing_preserves_search_limits():
+    hazard = {
+        "recent_earthquakes_30d": 2,
+        "earthquake_activity": {
+            "has_full_30_day_window": True,
+            "requested_start": "2026-12-01",
+            "requested_end": "2026-12-31",
+            "radius_km": 100,
+            "center_lat": 11.24,
+            "center_lon": 125.0,
+            "minimum_magnitude": 1.0,
+            "source_url": "https://earthquake.phivolcs.dost.gov.ph/",
+        },
+    }
+    for language in ("en", "fil", "ceb"):
+        line = autostitch._brief("Tacloban", {}, language, {}, hazard)["lines"][0]
+        assert "100 km" in line and "11.24" in line and "M ≥ 1.0" in line
+        assert "2026-12-01" in line and "2026-12-31" in line

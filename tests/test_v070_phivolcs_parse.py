@@ -176,3 +176,21 @@ async def test_a_volcano_maintenance_page_does_not_establish_an_alert_level(monk
     alert_level, _, detail = await phivolcs_module._fetch_volcano_alert(PHIVOLCS_EQ_LIST_URL)
     assert alert_level is None
     assert "usable alert level" in detail
+
+
+async def test_truncated_event_row_invalidates_coverage(monkeypatch):
+    header = _row("Date - Time", "Latitude", "Longitude", "Depth", "Magnitude", "Location")
+    rows = [
+        _row(f"{d:02} January 2026 - 10:00 AM", "14.6", "120.9", "12", "4.5", "Manila")
+        for d in (1, 5, 10, 15)
+    ]
+    rows.append(_row("20 January 2026 - 10:00 AM", "14.6", "120.9"))
+
+    async def get(*args, **kwargs):
+        return _page(_table(header, rows))
+
+    monkeypatch.setattr(phivolcs_module, "fetch_with_retry", get)
+    facts = await phivolcs_module._fetch_earthquake_list()
+    assert len(facts) == 4
+    assert all(r["feed_rows_incomplete"] for r in facts)
+    assert not CACHES["phivolcs_earthquakes"]

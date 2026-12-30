@@ -27,6 +27,18 @@ INFRA_DISCLAIMER = (
 )
 
 
+def _matches_region(region: str, *fields: str) -> bool:
+    # The census index displays "Region VII (Central Visayas)". The portal
+    # may give either part. Never match Region VII inside Region VIII.
+    names = re.fullmatch(r"(.+?) \(([^)]+)\)", region)
+    aliases = names.groups() if names else (region,)
+    return any(
+        re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", field.casefold())
+        for alias in aliases
+        for field in fields
+    )
+
+
 def infra_sample_coverage(sample_size: int) -> dict:
     """A current-window count cannot support a local population rate."""
     return {
@@ -379,12 +391,7 @@ async def search_infra_projects(
 
         if kw_lc and kw_lc not in title and kw_lc not in agency:
             continue
-        if (
-            region_lc
-            and region_lc not in record_region
-            and region_lc not in agency
-            and region_lc not in title
-        ):
+        if region_lc and not _matches_region(region_lc, record_region, agency, title):
             continue
         if province_lc:
             haystack = f"{title} {agency} {record_region}"
@@ -618,7 +625,7 @@ async def summarize_infra_spending(
         record_region = (getattr(record, "region", None) or "").lower()
         date_pub = getattr(record, "date_published", None)
 
-        if region_lc and region_lc not in record_region and region_lc not in agency.lower():
+        if region_lc and not _matches_region(region_lc, record_region, agency):
             continue
         if year and date_pub is None:
             undated_dropped += 1

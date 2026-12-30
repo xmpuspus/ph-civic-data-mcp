@@ -181,6 +181,12 @@ async def _fetch_earthquake_list() -> list[dict]:
     for row in rows[1:]:
         cells = row.find_all(["td", "th"])
         if len(cells) < min_cells:
+            if (
+                len(cells) > column_map["date"]
+                and parse_phivolcs_time(cells[column_map["date"]].get_text(" ", strip=True))
+                is not None
+            ):
+                data_row_count += 1
             continue
         datetime_text = cells[column_map["date"]].get_text(" ", strip=True)
         if not datetime_text or "date" in datetime_text.lower():

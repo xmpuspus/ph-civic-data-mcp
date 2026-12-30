@@ -13,7 +13,6 @@ import pytest
 from ph_civic_data_mcp.sources.autostitch import get_area_profile
 from tests.live_helpers import skip_if_outage
 
-
 # Hits live PSGC/PSA/PhilGEPS/PHIVOLCS/PAGASA with no offline fallback —
 # must be live-marked or transient outages red the CI gate via `pytest -x`.
 pytestmark = pytest.mark.live
@@ -32,7 +31,8 @@ def _has_envelope(profile: dict) -> None:
 
 @pytest.mark.asyncio
 async def test_area_profile_resolved_province() -> None:
-    profile = await get_area_profile("Leyte")
+    profile = await get_area_profile("Leyte Province")
+    assert profile["resolved"]["level"] == "province"
     _has_envelope(profile)
     resolved = profile["resolved"]
     assert resolved["matched"] is True
@@ -77,7 +77,8 @@ async def test_area_profile_unresolved_is_graceful() -> None:
     _has_envelope(profile)
     assert profile["resolved"]["matched"] is False
     assert profile["caveats"]
-    # Hazard + weather still run on the raw string even without a PSGC match.
+    assert profile["blocks"]["weather"] == "skipped"
+    assert profile["blocks"]["hazard"] == "skipped"
     assert "hazard" in profile
     assert "weather" in profile
 
@@ -87,11 +88,9 @@ async def test_area_profile_per_capita_is_consistent() -> None:
     profile = await get_area_profile("Cebu City")
     _has_envelope(profile)
     corr = profile["correlations"]
-    pop = profile["demographics"].get("population")
-    count = corr["infra_notice_count"]
-    if pop and corr["infra_notices_per_100k_population"] is not None:
-        expected = round(count / pop * 100_000, 2)
-        assert corr["infra_notices_per_100k_population"] == expected
+    assert corr["infra_notices_per_100k_population"] is None
+    if corr["infra_notice_count"] is not None:
+        assert corr["infra_coverage_caveat"]
 
 
 @pytest.mark.asyncio

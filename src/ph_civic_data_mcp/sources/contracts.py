@@ -158,9 +158,13 @@ def _award_page(body: bytes, requested: str) -> dict:
     awardee = None
     for label in soup.select("label"):
         if label.get_text(" ", strip=True).strip(": ").casefold() == "awardee":
-            supplier = label.find_next("label")
-            if supplier is not None:
-                awardee = _text(supplier.get_text(" ", strip=True))
+            supplier = label.find_next_sibling()
+            if supplier is not None and supplier.name == "label":
+                text = supplier.get_text(" ", strip=True)
+                if ":" not in text and not re.search(
+                    r"\b(contact person|address|telephone|e-mail)\b", text, re.I
+                ):
+                    awardee = _text(text)
             break
     title = soup.select_one(".wrapped-long-string")
     agency = soup.select_one("center.verdhana_bold_twelvepx")

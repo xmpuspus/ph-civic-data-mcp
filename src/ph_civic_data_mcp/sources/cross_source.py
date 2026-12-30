@@ -22,7 +22,11 @@ from ph_civic_data_mcp.sources.phivolcs import (
     get_volcano_status,
     parse_phivolcs_time,
 )
-from ph_civic_data_mcp.sources.psgc import get_location_hierarchy, resolve_ph_location
+from ph_civic_data_mcp.sources.psgc import (
+    get_location_hierarchy,
+    resolve_ph_location,
+    unique_area_label,
+)
 from ph_civic_data_mcp.utils.envelope import (
     DATA_STATUS_EMPTY,
     DATA_STATUS_INDETERMINATE,
@@ -31,7 +35,7 @@ from ph_civic_data_mcp.utils.envelope import (
     failure_result,
     is_failure,
 )
-from ph_civic_data_mcp.utils.geo import city_to_coords, haversine_km
+from ph_civic_data_mcp.utils.geo import city_reference, haversine_km
 
 
 def _now() -> datetime:
@@ -264,6 +268,13 @@ async def _earthquake_activity(
 def _warning_keys(value: str) -> set[str]:
     normalized = " ".join(re.findall(r"[^\W_]+", value.casefold()))
     keys = {normalized}
+    region = re.fullmatch(
+        r"((?:region [ivx-]+[ab]?|national capital region|cordillera administrative region|negros island region|bangsamoro autonomous region in muslim mindanao)) \(([^)]+)\)",
+        value.strip().casefold(),
+    )
+    if region:
+        for label in region.groups():
+            keys.update(_warning_keys(label))
     if normalized.startswith("city of "):
         keys.add(normalized.removeprefix("city of ") + " city")
     elif normalized.endswith(" city"):
@@ -279,6 +290,7 @@ def _scope_alerts(alerts: list, places: list[dict], now: datetime) -> list[dict]
         key
         for place in places
         if place.get("level") in {"region", "province", "city", "municipality", "barangay"}
+        if place["level"] == "region" or unique_area_label(place.get("name") or "", place["level"])
         for key in _warning_keys(place.get("name") or "")
     } - {""}
     target_codes = {
@@ -435,10 +447,9 @@ async def assess_area_risk(
     elif place.get("lat") is not None and place.get("lng") is not None:
         point = (place["lat"], place["lng"])
         point_source = "PSGC-resolved point"
-    elif place.get("level") == "city" and "san fernando" not in place["name"].casefold():
-        # The reference map contains a single San Fernando point for two cities.
-        point = city_to_coords(place["name"])
-        point_source = "city reference point"
+    elif place.get("level") == "city":
+        point = city_reference(place)
+        point_source = "city reference point" if point else None
     else:
         point = None
         point_source = None

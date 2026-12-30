@@ -178,10 +178,13 @@ def _brief(name, observations, language, weather, hazard):
             f"{weather_label} ({day.get('date')}) {' / '.join(temps)} "
             f"[{weather.get('source')}]({weather.get('source_url')})"
         )
-    if hazard.get("recent_earthquakes_30d") is not None:
+    activity = hazard.get("earthquake_activity") or {}
+    if activity.get("has_full_30_day_window") and hazard.get("recent_earthquakes_30d") is not None:
         lines.append(
-            f"{hazard_label} (30 d) {hazard['recent_earthquakes_30d']} "
-            f"[PHIVOLCS](https://earthquake.phivolcs.dost.gov.ph/)"
+            f"{hazard_label} ({activity['requested_start']} / {activity['requested_end']}, "
+            f"{activity['radius_km']} km, {activity['center_lat']}, {activity['center_lon']}, "
+            f"M ≥ {activity['minimum_magnitude']}) {hazard['recent_earthquakes_30d']} "
+            f"[PHIVOLCS]({activity['source_url']})"
         )
     if not lines and (hazard or any(x.get("value") is not None for x in observations.values())):
         lines.append(more)
@@ -231,7 +234,9 @@ async def get_area_profile(
         return failure_result(
             "PSGC", local.REPORT, "Supply both valid point coordinates.", validation_error=True
         )
-    selected = set(sections) if sections is not None else SECTIONS
+    selected = set(sections or SECTIONS)
+    if "national_reference" in selected:
+        selected.update({"population", "poverty"})
     retrieved_at = _now()
     caveats: list[str] = []
     resolve_status = DATA_STATUS_SUCCESS
@@ -244,7 +249,9 @@ async def get_area_profile(
         # `matched`, so a PSGC API outage looked identical to an unknown name.
         for c in resolved.get("caveats") or ["PSGC resolver unavailable"]:
             caveats.append(f"PSGC resolve: {c}")
-        resolve_status = DATA_STATUS_UNAVAILABLE
+        resolve_status = (
+            "invalid_request" if resolved.get("validation_error") else DATA_STATUS_UNAVAILABLE
+        )
     matched = bool(resolved.get("matched"))
     region_name: str | None = None
     province_name: str | None = None
@@ -665,8 +672,15 @@ async def get_area_profile(
             if not matched
             else "indeterminate"
             if any(v in _OUTAGE_STATUSES for v in blocks.values())
+            else "empty"
+            if all(
+                status in {"empty", BLOCK_SKIPPED}
+                for key, status in blocks.items()
+                if key not in {"resolve", "hierarchy"}
+            )
             else "success"
         ),
+        "validation_error": not matched and resolve_status != "unavailable",
         "upstream_error": any(v in _OUTAGE_STATUSES for v in blocks.values()),
         "caveats": caveats,
         "assessment_datetime": retrieved_at.isoformat(),

@@ -287,3 +287,38 @@ async def test_partitions_with_only_tenders_do_not_establish_award_coverage(monk
     assert "no dated awards" in award["coverage_issues"][0]["reason"]
     tender = await archive.query_procurement_archive(2025, 4, source_system="PhilGEPS 1.5")
     assert tender["data_status"] == "success"
+
+
+def test_local_import_does_not_depend_on_catalog(monkeypatch, tmp_path):
+    import sqlite3
+    import sys
+    from contextlib import closing
+
+    _build_partition(tmp_path, "mPhilGEPS", 1, [_record()])
+    output = tmp_path / "imported"
+
+    def offline(*args, **kwargs):
+        raise AssertionError("Local imports must not call the catalog")
+
+    monkeypatch.setattr(httpx.Client, "get", offline)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "ph-civic-procurement-cache",
+            "--year",
+            "2025",
+            "--quarter",
+            "1",
+            "--system",
+            "modern",
+            "--directory",
+            str(tmp_path),
+            "--output",
+            str(output),
+        ],
+    )
+    assert archive.main() == 0
+    with closing(sqlite3.connect(":memory:", uri=True)) as db:
+        installed, missing = archive._attach(db, output, 2025, (1,), ("mPhilGEPS",))
+        assert not missing and installed[0][1]["locally_supplied"]

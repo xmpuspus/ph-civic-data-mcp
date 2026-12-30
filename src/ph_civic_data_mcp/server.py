@@ -333,8 +333,9 @@ def area_briefing(location: str, language: str = "en") -> str:
 )
 def infra_accountability_scan(area: str) -> str:
     return (
-        f"Run an infrastructure accountability scan for {area}. Call "
-        f"summarize_infra_spending and flag_infra_anomalies for '{area}'. "
+        f"Resolve the area {area!r}. Use search_infra_projects for a province "
+        "or summarize_infra_spending for a region. Use flag_infra_anomalies "
+        "only with its supported geographic filter. "
         "Treat flags as prompts for review and include the disclaimer and source_url. "
         "Label notice amounts as bid ceilings and report the window. Check "
         "query_procurement_archive for coverage, then get_procurement_award for an "

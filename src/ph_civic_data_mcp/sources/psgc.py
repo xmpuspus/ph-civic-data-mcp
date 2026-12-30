@@ -44,6 +44,7 @@ LOCATION_ALIASES = {
     "metro manila": "NCR",
     "mm": "NCR",
     "cordillera": "CAR",
+    "bicol": "Region V",
     "bangsamoro": "BARMM",
     "region xviii": "NIR",
     "region 18": "NIR",
@@ -244,7 +245,10 @@ def _load_index() -> Index:
 
 def psgc_release() -> dict:
     """Return the edition and source of the installed classification."""
-    return _load_index().source()
+    try:
+        return _load_index().source()
+    except PSGCFetchError as exc:
+        return _failure(str(exc))
 
 
 async def lookup_psgc_code(code: str) -> dict | None:
@@ -291,6 +295,8 @@ def _resolve_candidates(index: Index, query: str) -> tuple[list[Place], float]:
             parts = list(numbered_barangay.groups())
     if _CODE_RE.fullmatch(parts[0]):
         return _ordered(index.match_code(parts[0]), parts[1:], index), 1.0
+    if whole == "caraga":
+        return index.match_code("1600000000"), 1.0
     first = LOCATION_ALIASES.get(_normal(parts[0]), parts[0])
     name, level = _query_parts(first)
     qualifiers = parts[1:]
@@ -326,6 +332,15 @@ def _failure(problem: str, status: str = DATA_STATUS_UNAVAILABLE, **fields) -> d
     return failure_result(
         "PSGC", PSGC_BASE, problem, license=PSGC_LICENSE, data_status=status, **fields
     )
+
+
+def unique_area_label(text: str, level: str) -> bool:
+    """Text alone cannot distinguish two areas at the same level."""
+    name, _ = _query_parts(text)
+    try:
+        return len({p.code for p in _load_index().by_name.get(name, []) if p.level == level}) == 1
+    except PSGCFetchError:
+        return False
 
 
 def _alternative(index: Index, place: Place, score: float) -> dict:
@@ -430,7 +445,7 @@ async def list_admin_units(
     find other descendants, such as cities under a region.
     """
     if level is not None and level not in _LEVELS | {"city-municipality", "district"}:
-        return []
+        return _failure("Choose a PSGC level.", DATA_STATUS_INVALID_REQUEST, results=[])
     try:
         index = _load_index()
     except PSGCFetchError as exc:
@@ -441,7 +456,9 @@ async def list_admin_units(
         code = parent_code.strip()
         parents = index.match_code(code) if _CODE_RE.fullmatch(code) else []
         if len(parents) != 1:
-            return []
+            return _failure(
+                "Choose an unambiguous parent PSGC code.", DATA_STATUS_INVALID_REQUEST, results=[]
+            )
         parent = parents[0]
     if level is None:
         level = (

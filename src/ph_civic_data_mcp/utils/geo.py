@@ -214,6 +214,17 @@ def city_to_coords(city: str) -> tuple[float, float] | None:
     return None
 
 
+def city_reference(place: dict) -> tuple[float, float] | None:
+    """Only return a point for the specific city that supplied its coordinates."""
+    if place.get("level") != "city":
+        return None
+    name = place["name"].casefold().removeprefix("city of ").removesuffix(" city")
+    code = {"naga": "0501724000", "san fernando": "0305416000"}.get(name)
+    if code and place.get("psgc_10digit_code") != code:
+        return None
+    return city_to_coords(name)
+
+
 class GeoResolveError(RuntimeError):
     """PSGC name canonicalisation itself failed, so no verdict is known.
 
@@ -244,7 +255,11 @@ async def resolve_to_coords(query: str) -> tuple[float, float] | None:
         return None
 
     direct = city_to_coords(query)
-    if direct is not None:
+    if (
+        direct is not None
+        and "," not in query
+        and not any(key in query.casefold() for key in ("naga", "san fernando"))
+    ):
         return direct
 
     from ph_civic_data_mcp.sources.psgc import resolve_ph_location
@@ -264,4 +279,4 @@ async def resolve_to_coords(query: str) -> tuple[float, float] | None:
     name = resolved.get("name")
     if not name:
         return None
-    return city_to_coords(name)
+    return city_reference(resolved)

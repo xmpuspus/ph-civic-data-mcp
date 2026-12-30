@@ -39,7 +39,7 @@ from ph_civic_data_mcp.utils.envelope import (
 )
 from ph_civic_data_mcp.utils.geo import (
     GeoResolveError,
-    city_to_coords,
+    city_reference,
     normalize_region,
     resolve_to_coords,
 )
@@ -120,9 +120,7 @@ async def _forecast_point(location: str) -> tuple[float, float] | None:
             return None
         if place.get("lat") is not None and place.get("lng") is not None:
             return place["lat"], place["lng"]
-        if place.get("level") == "city" and key not in {"naga", "san fernando"}:
-            return city_to_coords(place["name"])
-        return None
+        return city_reference(place)
     return await resolve_to_coords(location)
 
 
@@ -402,7 +400,13 @@ async def get_weather_forecast(
         return cache[key]
 
     token = os.environ.get("PAGASA_API_TOKEN")
-    if not explicit_point and token and "," not in location:
+    if (
+        not explicit_point
+        and token
+        and "," not in location
+        and not location.isdigit()
+        and not any(word in location.casefold() for word in ("naga", "san fernando"))
+    ):
         result = await _pagasa_api_forecast(location, days, token)
         if result:
             cache[key] = result

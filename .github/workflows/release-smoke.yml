@@ -44,6 +44,10 @@ jobs:
             echo "::error::'$VERSION' is not a version. Run this on a vN.M.P tag, or pass the version input."
             exit 1
           fi
+          if [ "$VERSION" != "$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')" ]; then
+            echo "::error::Select the tag matching the requested release to use its checks."
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python 3.12
@@ -122,7 +126,7 @@ jobs:
           for tool in tools:
               assert tool.title, f"{tool.name} has no title"
               assert tool.annotations is not None, f"{tool.name} has no annotations"
-              assert tool.annotations.readOnlyHint is True, f"{tool.name} is not read-only"
+              assert tool.annotations.read_only_hint is True, f"{tool.name} is not read-only"
           PY
 
       - name: Smoke _register_tools for older callers

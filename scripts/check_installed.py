@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import csv
 import io
+import os
 import sys
 import time
 from pathlib import Path
@@ -14,7 +15,12 @@ from fastmcp.client.transports import StdioTransport
 
 async def main(live: bool, archive: bool):
     command = Path(sys.executable).with_name("ph-civic-data-mcp")
-    async with Client(StdioTransport(command=str(command), args=[]), timeout=90) as client:
+    env = {
+        key: os.environ[key]
+        for key in ("PH_CIVIC_PROCUREMENT_ARCHIVE", "XDG_DATA_HOME")
+        if key in os.environ
+    }
+    async with Client(StdioTransport(command=str(command), args=[], env=env), timeout=90) as client:
         tools = await client.list_tools()
         assert len(tools) == 47
         assert len(await client.list_prompts()) == 3

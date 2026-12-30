@@ -41,7 +41,7 @@ MAX_LOCATIONS = 5
 
 SOURCE = "PSA, PSGC, PhilGEPS, PHIVOLCS via get_area_profile"
 SOURCE_URL = (
-    "https://psgc.gitlab.io/api/, https://openstat.psa.gov.ph/PXWeb/api/v1/en/, "
+    "https://psa.gov.ph/classification/psgc, https://openstat.psa.gov.ph/PXWeb/api/v1/en/, "
     "https://www.philgeps.gov.ph/, https://earthquake.phivolcs.dost.gov.ph/, "
     "https://bagong.pagasa.dost.gov.ph/"
 )
@@ -540,7 +540,7 @@ async def compare_areas(
             # A resolve block that reports "success" still searched and
             # found no match; that is the caller's place name, not an
             # outage. Any other resolve status is a real upstream failure.
-            if result_blocks.get("resolve") != DATA_STATUS_SUCCESS:
+            if result_blocks.get("resolve") in {DATA_STATUS_UNAVAILABLE, DATA_STATUS_INDETERMINATE}:
                 unresolved_failed += 1
 
     comparable = True
@@ -627,7 +627,12 @@ async def compare_areas(
     all_unresolved_are_clean = not had_exception and unresolved_failed == 0 and not degraded_blocks
 
     if resolved_count == len(locations) and not degraded_blocks:
-        data_status = DATA_STATUS_SUCCESS
+        all_empty = all(
+            (profile.get("blocks") or {}).get(_METRIC_BLOCK[m]) == "empty"
+            for profile in gathered
+            for m in effective_metrics
+        )
+        data_status = "empty" if all_empty else DATA_STATUS_SUCCESS
         validation_error = False
         upstream_error = False
     elif resolved_count == 0 and all_unresolved_are_clean:

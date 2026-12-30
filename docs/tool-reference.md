@@ -997,8 +997,8 @@ first. Accepts a World Bank code (`NY.GDP.MKTP.CD`) or an alias (`gdp`,
 
 A numeric row needs the requested `indicator.id` and either `countryiso3code`
 (PHL) or `country.id` (PH or PHL). Missing identity or conflicting country
-or series information makes the whole page `indeterminate`. Missing observations
-are returned or cached. An invalid code format returns `validation_error: true`
+or series information makes the whole page `indeterminate`. The tool skips null rows.
+It does not cache pages with a conflicting identity. An invalid code format returns `validation_error: true`
 before any upstream call.
 
 ### search_hdx_datasets
