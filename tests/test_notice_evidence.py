@@ -136,3 +136,20 @@ def test_region_number_takes_precedence_over_name_and_title():
         for requested in ["region xiii (caraga)", "caraga", "region xiii"]:
             assert philgeps._matches_region(requested, "", agency, "Caraga") == (number == "XIII")
             assert not philgeps._matches_region(requested, "Region XI", agency)
+
+
+def test_every_numbered_regional_alias_uses_the_same_agency_boundary():
+    from ph_civic_data_mcp.utils.geo import REGION_ALIASES
+
+    for alias, canonical in REGION_ALIASES.items():
+        if not canonical.startswith("Region ") and canonical != "MIMAROPA":
+            continue
+        number = canonical if canonical != "MIMAROPA" else "Region IV-B"
+        agency = f"DPWH - {number} ({alias})"
+        for query in (alias, number):
+            assert philgeps._matches_region(query, "", agency)
+            assert philgeps._matches_region(query, number, "DPWH")
+            assert philgeps._matches_region(query, alias, "DPWH")
+            conflict = "Region XI" if canonical != "Region XI" else "Region XIII"
+            assert not philgeps._matches_region(query, conflict, agency)
+            assert not philgeps._matches_region(query, "", f"DPWH - {conflict} ({alias})")

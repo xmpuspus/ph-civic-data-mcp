@@ -20,6 +20,7 @@ from ph_civic_data_mcp.utils.envelope import (
     failure_envelope,
     failure_result,
 )
+from ph_civic_data_mcp.utils.geo import REGION_ALIASES, normalize_region
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
 
 PHILGEPS_INDEX_URL = "https://www.philgeps.gov.ph/Indexes/index"
@@ -41,14 +42,20 @@ _REGION_NAME_RE = re.compile(
 def _matches_region(region: str, *fields: str) -> bool:
     # The census index displays "Region VII (Central Visayas)". The portal
     # may give either part. Never match Region VII inside Region VIII.
+    region = region.strip().casefold()
     names = re.fullmatch(r"(.+?) \(([^)]+)\)", region)
     aliases = names.groups() if names else (region,)
-    if region in {"region xiii", "caraga"}:
-        aliases = ("region xiii", "caraga")
-    # Region numbers outrank inferred names. The portal's own field wins over agency text.
-    explicit = _REGION_NUMERAL_RE.search(next(filter(None, fields[:2]), ""))
+    # Compare region identities, not a mixture of abbreviations and printed labels.
+    # A structured region outranks the office name. An agency numeral outranks free text.
+    wanted = normalize_region(aliases[0])
+    structured = fields[0].strip().casefold() if fields else ""
+    if structured in REGION_ALIASES:
+        return normalize_region(structured) == wanted
+    explicit = _REGION_NUMERAL_RE.search(structured or (fields[1] if len(fields) > 1 else ""))
     if explicit:
-        return "region " + explicit.group(1).casefold() in aliases
+        return normalize_region("region " + explicit.group(1)) == wanted
+    if wanted == "Region XIII":
+        aliases = ("region xiii", "caraga")
     if "caraga" in aliases and len(fields) > 1:
         if fields[0].strip():
             return fields[0].strip().casefold() == "caraga"
