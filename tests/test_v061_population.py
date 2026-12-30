@@ -825,7 +825,8 @@ async def test_area_profile_marks_every_block_when_all_succeed(_profile_mocks, m
     assert profile["demographics"]["population_year"] == 2024
     assert profile["blocks"]["population"] == "success"
     assert profile["upstream_error"] is False
-    assert profile["caveats"] == []
+    assert profile["caveats"] == [profile["correlations"]["infra_coverage_caveat"]]
+    assert profile["correlations"]["infra_notices_per_100k_population"] is None
 
 
 @pytest.mark.asyncio

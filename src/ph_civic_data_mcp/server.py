@@ -5,19 +5,60 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from ph_civic_data_mcp import __version__
-
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.sources.psgc import psgc_release
 from ph_civic_data_mcp.utils import health
 from ph_civic_data_mcp.utils.cache import CACHES
-
 
 SOURCE_CATALOG: list[dict] = [
     {
         "source": "PSGC",
-        "source_url": "https://psgc.gitlab.io/api/",
-        "freshness": "Updated when PSA publishes new PSGC version (annual or quarterly)",
+        "source_url": "https://psa.gov.ph/classification/psgc",
+        "freshness": "Bundled 2026 Q3 classification as of 30 September 2026",
+        "cache_ttl_seconds": 0,
+        "license": "PSA via PSGC API, CC BY 4.0 unless indicated",
+    },
+    {
+        "source": "PSA local statistics",
+        "source_url": "https://psa.gov.ph/statistics/poverty",
+        "freshness": "Bundled 2025 poverty report and selected annual LFS releases for 2024 and 2025",
+        "cache_ttl_seconds": 0,
+        "license": "PSA, CC BY 4.0 unless indicated",
+    },
+    {
+        "source": "PSA small area poverty",
+        "source_url": "https://placecheck.bettergov.ph/data/poverty/sae.json",
+        "freshness": "Municipal estimates for 2018, 2021 and 2023 when covered",
         "cache_ttl_seconds": 86400,
-        "license": "Public domain (PSA Philippine Standard Geographic Code)",
+        "license": "PSA via BetterGov PlaceCheck, see provider terms",
+    },
+    {
+        "source": "DBM COMPASS",
+        "source_url": "https://api.compass.gov.ph/api/v1/public/nta/export?fy=2027",
+        "freshness": "Fiscal years 2022 to 2027 in the FY 2027 workbook",
+        "cache_ttl_seconds": 86400,
+        "license": "DBM public data, see COMPASS terms",
+    },
+    {
+        "source": "COA financial statements",
+        "source_url": "https://audits.bettergov.ph/docs",
+        "freshness": "Available LGU fiscal years vary by statement",
+        "cache_ttl_seconds": 86400,
+        "license": "COA via BetterGov Audits, see provider terms",
+    },
+    {
+        "source": "PhilGEPS archives and awards",
+        "source_url": "https://www.philgeps.gov.ph/",
+        "freshness": "Awards on request, quarter files from locally installed snapshots",
+        "cache_ttl_seconds": 0,
+        "license": "PhilGEPS public data, see source terms",
+    },
+    {
+        "source": "DPWH projects",
+        "source_url": "https://transparency.dpwh.gov.ph/",
+        "freshness": "Project progress as published by the source",
+        "cache_ttl_seconds": 0,
+        "license": "DPWH and BetterGov, see source terms",
     },
     {
         "source": "PHIVOLCS earthquakes",
@@ -213,12 +254,15 @@ async def get_data_freshness() -> dict:
         "asof": datetime.now(timezone.utc).isoformat(),
         "sources": SOURCE_CATALOG,
         "source_health": health.snapshot(),
+        "observation_health": health.observations(),
+        "psgc_release": psgc_release(),
         "cache_age": {
             name: {"size": len(cache), "ttl_seconds": cache.ttl} for name, cache in CACHES.items()
         },
         "note": (
             "asof is the probe time. cache_age reports sizes and configured TTLs, "
-            "not entry ages. "
+            "not entry ages. source_health tracks HTTP transport. observation_health "
+            "records validated profile and local data reads in this process. "
             "Upstream freshness varies independently of our cache window. "
             "Call this tool to confirm the running server version when "
             "debugging agent behaviour."
@@ -268,25 +312,21 @@ def civic_framing_resource() -> str:
         "get_area_profile, with hazard and economy context."
     ),
 )
-def area_briefing(location: str) -> str:
+def area_briefing(location: str, language: str = "en") -> str:
     return (
-        f"Build a civic data briefing for {location}. Call get_area_profile "
-        f"with location='{location}' first. Then summarize: resolved PSGC "
-        "identity (mention alternatives if the name was ambiguous), "
-        "demographics, economy (note each reference period — PSA publishes "
-        "with a lag), procurement activity with the per-100k normalization, "
-        "hazard status (earthquakes, typhoons, volcano alerts), and the "
-        "3-day weather outlook. Cite source_url for every factual claim and "
-        "surface every caveat the profile returns. If any block shows "
-        "upstream_error, say the source was unavailable rather than "
-        "reporting empty data."
+        f"Call get_area_profile with location={location!r} and language={language!r}. "
+        "If ambiguous, ask which place. Start with the sourced briefing in that language. "
+        "Give each measurement's geography, year, denominator, interval and source_url. "
+        "Describe gaps and failures separately. Keep national labor and regional CPI distinct "
+        "from local rates. Report sampled notices and time-limited hazard observations only. "
+        "Do not infer safety, project payments or a per-capita rate."
     )
 
 
 @mcp.prompt(
     name="infra_accountability_scan",
     description=(
-        "Run an infra-spending accountability scan for a region or province "
+        "Review sampled infrastructure notices for a region or province "
         "using search_infra_projects + flag_infra_anomalies, with the "
         "required defensible framing."
     ),
@@ -295,14 +335,11 @@ def infra_accountability_scan(area: str) -> str:
     return (
         f"Run an infrastructure accountability scan for {area}. Call "
         f"summarize_infra_spending and flag_infra_anomalies for '{area}'. "
-        "Report flagged notices as items that warrant further review — "
-        "never as evidence of wrongdoing. For each flag, quote the rule "
-        "that fired and its evidence string, and note that "
-        "high_cost_no_published_progress is a cost-threshold transparency "
-        "flag (the public listing publishes no progress data for any "
-        "notice). Include the disclaimer the tools return, cite source_url, "
-        "and state the notice-window limitation (latest ~100 notices, not a "
-        "complete census of projects)."
+        "Treat flags as prompts for review and include the disclaimer and source_url. "
+        "Label notice amounts as bid ceilings and report the window. Check "
+        "query_procurement_archive for coverage, then get_procurement_award for an "
+        "award reference and get_dpwh_project for a verified contract ID. "
+        "Keep payments unknown without a payment record."
     )
 
 
@@ -364,28 +401,34 @@ def _register_tools() -> None:
 
     # Imported here, not at module top, so each source module can do
     # `from ph_civic_data_mcp.server import mcp` without a circular import.
-    from ph_civic_data_mcp.sources import phivolcs  # noqa: F401
-    from ph_civic_data_mcp.sources import pagasa  # noqa: F401
-    from ph_civic_data_mcp.sources import philgeps  # noqa: F401
-    from ph_civic_data_mcp.sources import psa  # noqa: F401
-    from ph_civic_data_mcp.sources import psgc  # noqa: F401
-    from ph_civic_data_mcp.sources import infra  # noqa: F401
-    from ph_civic_data_mcp.sources import cross_source  # noqa: F401
-    from ph_civic_data_mcp.sources import autostitch  # noqa: F401
-    from ph_civic_data_mcp.sources import nasa_power  # noqa: F401
-    from ph_civic_data_mcp.sources import open_meteo_aq  # noqa: F401
-    from ph_civic_data_mcp.sources import open_meteo_flood  # noqa: F401
-    from ph_civic_data_mcp.sources import modis_ndvi  # noqa: F401
-    from ph_civic_data_mcp.sources import usgs  # noqa: F401
-    from ph_civic_data_mcp.sources import ibtracs  # noqa: F401
-    from ph_civic_data_mcp.sources import world_bank  # noqa: F401
-    from ph_civic_data_mcp.sources import psa_catalog  # noqa: F401
-    from ph_civic_data_mcp.sources import compare  # noqa: F401
-    from ph_civic_data_mcp.sources import hdx  # noqa: F401
-    from ph_civic_data_mcp.sources import gazette  # noqa: F401
-    from ph_civic_data_mcp.sources import pagasa_files  # noqa: F401
-    from ph_civic_data_mcp.sources import psic  # noqa: F401
-    from ph_civic_data_mcp.sources import comelec  # noqa: F401
+    from ph_civic_data_mcp.sources import (
+        allocations,  # noqa: F401
+        autostitch,  # noqa: F401
+        comelec,  # noqa: F401
+        compare,  # noqa: F401
+        contracts,  # noqa: F401
+        cross_source,  # noqa: F401
+        finance,  # noqa: F401
+        gazette,  # noqa: F401
+        hdx,  # noqa: F401
+        ibtracs,  # noqa: F401
+        infra,  # noqa: F401
+        local_statistics,  # noqa: F401
+        modis_ndvi,  # noqa: F401
+        nasa_power,  # noqa: F401
+        open_meteo_aq,  # noqa: F401
+        open_meteo_flood,  # noqa: F401
+        pagasa,  # noqa: F401
+        pagasa_files,  # noqa: F401
+        philgeps,  # noqa: F401
+        phivolcs,  # noqa: F401
+        psa,  # noqa: F401
+        psa_catalog,  # noqa: F401
+        psgc,  # noqa: F401
+        psic,  # noqa: F401
+        usgs,  # noqa: F401
+        world_bank,  # noqa: F401
+    )
 
 
 def main() -> None:

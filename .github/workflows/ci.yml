@@ -69,7 +69,7 @@ jobs:
           prompts = asyncio.run(mcp.list_prompts())
           resources = asyncio.run(mcp.list_resources())
           print("tools", len(tools), "prompts", len(prompts), "resources", len(resources))
-          assert len(tools) == 41, f"expected 41 tools on a bare import, got {len(tools)}"
+          assert len(tools) == 47, f"expected 47 tools on a bare import, got {len(tools)}"
           assert len(prompts) == 3, f"expected 3 prompts, got {len(prompts)}"
           assert len(resources) == 2, f"expected 2 resources, got {len(resources)}"
           missing = [t for t in ("browse_psa_catalog", "describe_psa_dataset", "query_psa_dataset")
@@ -106,6 +106,9 @@ jobs:
           names = zipfile.ZipFile(wheel).namelist()
           for required in (
               "ph_civic_data_mcp/server.py",
+              "ph_civic_data_mcp/sources/data/psgc.json.gz",
+              "ph_civic_data_mcp/data/poverty_2025.csv",
+              "ph_civic_data_mcp/data/employment.csv",
               "ph_civic_data_mcp/_mcp.py",
               "ph_civic_data_mcp/sources/psa_catalog.py",
           ):
@@ -144,13 +147,15 @@ jobs:
               assert executable.is_file(), executable
               async with Client(StdioTransport(command=str(executable), args=[])) as client:
                   tools = await client.list_tools()
-                  assert len(tools) == 41
+                  assert len(tools) == 47
                   assert len(await client.list_prompts()) == 3
                   assert len(await client.list_resources()) == 2
                   result = await client.call_tool("get_data_freshness", {})
                   assert result.structured_content["server_version"] == expected
-                  assert result.structured_content["tool_count"] == 41
-                  print("installed wheel:", expected, "41 tools")
+                  assert result.structured_content["tool_count"] == 47
+                  indicators = await client.call_tool("get_local_indicators", {"location": "Tacloban", "year": 2025})
+                  assert indicators.structured_content["observations"][0]["value"] == 3.5
+                  print("installed wheel:", expected, "47 tools")
 
           asyncio.run(main())
           PY

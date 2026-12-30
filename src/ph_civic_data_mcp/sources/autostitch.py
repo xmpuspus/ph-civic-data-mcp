@@ -1,18 +1,4 @@
-"""Auto-stitch context layer — one resolved place, one correlated answer.
-
-`get_area_profile` is the differentiator: instead of the calling agent
-orchestrating resolve_ph_location -> population -> poverty -> inflation ->
-labor -> infra -> hazard -> weather (≈8 round-trips, and the agent has to know
-that population needs a region while infra needs a province and hazard is
-PHIVOLCS+PAGASA), it issues ONE call. We resolve the PSGC spine once, fan out
-in parallel, and return a single envelope that also carries the cross-source
-normalization the agent would otherwise have to derive itself (infra notices
-per 100k population, economy figures tagged against the national reference).
-
-This is the same asyncio.gather composition pattern proven in
-`cross_source.py`; kept in a separate module so it has a dedicated test file
-and a clean catalog/registration story. No existing tool is modified.
-"""
+"""Resolve one place, fetch requested sections and keep evidence per observation."""
 
 from __future__ import annotations
 
@@ -20,7 +6,9 @@ import asyncio
 from datetime import datetime, timezone
 
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.sources import local_statistics as local
 from ph_civic_data_mcp.sources.cross_source import assess_area_risk
+from ph_civic_data_mcp.sources.finance import accounts
 from ph_civic_data_mcp.sources.infra import infra_sample_coverage, search_infra_projects
 from ph_civic_data_mcp.sources.pagasa import get_weather_forecast
 from ph_civic_data_mcp.sources.psa import (
@@ -30,10 +18,12 @@ from ph_civic_data_mcp.sources.psa import (
     get_poverty_stats,
 )
 from ph_civic_data_mcp.sources.psgc import get_location_hierarchy, resolve_ph_location
+from ph_civic_data_mcp.utils import health
 from ph_civic_data_mcp.utils.envelope import (
     DATA_STATUS_INDETERMINATE,
     DATA_STATUS_SUCCESS,
     DATA_STATUS_UNAVAILABLE,
+    failure_result,
     is_failure,
 )
 
@@ -96,6 +86,108 @@ def _unwrap(result: object, caveats: list[str], label: str) -> tuple[dict | list
     return result, DATA_STATUS_SUCCESS  # type: ignore[return-value]
 
 
+SECTIONS = {
+    "population",
+    "poverty",
+    "people",
+    "local_labor",
+    "inflation",
+    "labor",
+    "finance",
+    "hazard",
+    "weather",
+    "infra",
+    "national_reference",
+}
+
+
+async def _bounded(coro):
+    async with asyncio.timeout(35):
+        return await coro
+
+
+def _brief(name, observations, language, weather, hazard):
+    headings, missing = {
+        "en": (
+            [
+                "Population",
+                "Families below the poverty line",
+                "People below the poverty line",
+                "Employment rate",
+                "Revenue",
+                "Expenses",
+            ],
+            "Data unavailable for this selection",
+        ),
+        "fil": (
+            [
+                "Populasyon",
+                "Mga pamilyang nasa ilalim ng hangganan ng kahirapan",
+                "Mga taong nasa ilalim ng hangganan ng kahirapan",
+                "Antas ng empleyo",
+                "Kita",
+                "Gastos",
+            ],
+            "Walang makuhang datos para sa napiling lugar at sukatan",
+        ),
+        "ceb": (
+            [
+                "Populasyon",
+                "Mga pamilyang ubos sa utlanan sa kakabos",
+                "Mga tawo nga ubos sa utlanan sa kakabos",
+                "Porsiyento sa mga adunay trabaho",
+                "Kita",
+                "Gasto",
+            ],
+            "Walay makuhang datos alang sa gipili nga lugar ug sukod",
+        ),
+    }[language]
+    lines = []
+    for key, heading in zip(
+        ["population", local.FAMILY, local.PEOPLE, local.EMPLOYMENT, "revenue_php", "expenses_php"],
+        headings,
+    ):
+        obs = observations.get(key, {})
+        value = obs.get("value")
+        if (value is None and not obs.get("qualifier")) or not obs.get("exact_place"):
+            continue
+        unit = {"percent": "%", "PHP": " PHP"}.get(obs.get("unit"), "")
+        display = f"{value:,}{unit}" if value is not None else "<0.05%"
+        area = obs.get("geography") or name
+        lines.append(
+            f"{heading} ({area}, {obs['reference_period']}) {display} "
+            f"[{obs.get('source')}]({obs.get('source_url')})"
+        )
+    weather_label, hazard_label, more = {
+        "en": ("Forecast", "Recorded earthquakes", "See the selected sections and coverage notes"),
+        "fil": (
+            "Taya ng panahon",
+            "Mga naitalang lindol",
+            "Tingnan ang mga napiling seksiyon at saklaw",
+        ),
+        "ceb": (
+            "Banabana sa panahon",
+            "Mga natala nga linog",
+            "Tan-awa ang gipiling seksiyon ug sakop",
+        ),
+    }[language]
+    if weather.get("days"):
+        day = weather["days"][0]
+        temps = [f"{day[k]} °C" for k in ("temp_min_c", "temp_max_c") if day.get(k) is not None]
+        lines.append(
+            f"{weather_label} ({day.get('date')}) {' / '.join(temps)} "
+            f"[{weather.get('source')}]({weather.get('source_url')})"
+        )
+    if hazard.get("recent_earthquakes_30d") is not None:
+        lines.append(
+            f"{hazard_label} (30 d) {hazard['recent_earthquakes_30d']} "
+            f"[PHIVOLCS](https://earthquake.phivolcs.dost.gov.ph/)"
+        )
+    if not lines and (hazard or any(x.get("value") is not None for x in observations.values())):
+        lines.append(more)
+    return {"language": language, "place": name, "lines": lines or [missing]}
+
+
 @mcp.tool(
     title="One-call civic profile for a place",
     tags={"civic", "composite", "philippines", "profile"},
@@ -107,44 +199,39 @@ def _unwrap(result: object, caveats: list[str], label: str) -> tuple[dict | list
         "destructiveHint": False,
     },
 )
-async def get_area_profile(location: str) -> dict:
-    """One-call correlated civic profile for a Philippine location.
+async def get_area_profile(
+    location: str,
+    sections: list[str] | None = None,
+    language: str = "en",
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> dict:
+    """One-call civic profile for a Philippine location. Use a qualified name or PSGC.
 
-    Resolves the place once to its PSA Standard Geographic Code, then composes
-    demographics (population, poverty), economy (regional inflation, national
-    labor), procurement activity, multi-hazard risk, and the short-range
-    weather outlook — in a single agent turn instead of eight. Adds derived
-    cross-source context (e.g. infrastructure notices per 100k residents) so
-    the caller does not have to normalize raw counts itself. Examples:
-
-      get_area_profile("Cebu City")   city-level demographics, hazard, weather
-      get_area_profile("NCR")         region-level, no province in the chain
-      get_area_profile("Tacloban")    city under a resolved province
-
-    On failure: each block (population, poverty, inflation, labor, hazard,
-    weather, infra, resolve) gets its own status in blocks. A failed sibling
-    appears there and in caveats, never as a silent null. The top-level
-    upstream_error is true only when a block is genuinely unreachable, not
-    when a sibling rejected an argument or returned a real empty answer.
-
-    Args:
-        location: Municipality, city, province, or region name.
-                  e.g. "Leyte", "Cebu City", "Davao Region", "NCR".
-
-    Returns: resolved location, demographics (population and poverty, plus
-    each figure's own geography, PSGC code, census, and reference-date
-    provenance), economy, procurement, hazard, weather, national_reference
-    (the country's population and poverty for comparison), derived
-    correlations (infra_notices_per_100k_population is null and carries an
-    infra_coverage_caveat when the PhilGEPS sample is nonzero but below the
-    500-notice threshold for a population-representative rate), per-block
-    reference periods, caveats listing any upstream that failed, and the
-    public-data disclaimer.
-
-    The first call in a process pays the PSA rate limit for every block at
-    once, so it can take about 15 seconds. A later call for any place reuses
-    the cached national reference and PSA discovery, so it is fast.
+    Examples: get_area_profile("Tacloban"), get_area_profile("NCR", sections=["population"]).
+    On failure: read blocks and caveats. Select population, poverty (families), people
+    (poverty among people), local_labor, finance, labor (national), inflation (regional),
+    national_reference, weather, hazard or infra. Omit sections for all applicable blocks.
+    Notice matches describe a sample. Hazard observations cannot establish safety.
+    Optional latitude and longitude select a weather and earthquake point.
+    Language en, fil or ceb selects a short sourced statistical briefing.
     """
+    if (
+        sections is not None and (not sections or not set(sections) <= SECTIONS)
+    ) or language not in {"en", "fil", "ceb"}:
+        return failure_result(
+            "PSGC + PSA",
+            local.REPORT,
+            f"Choose sections from {sorted(SECTIONS)} and language en, fil or ceb.",
+            validation_error=True,
+        )
+    if (latitude is None) != (longitude is None) or (
+        latitude is not None and not (-90 <= latitude <= 90 and -180 <= longitude <= 180)
+    ):
+        return failure_result(
+            "PSGC", local.REPORT, "Supply both valid point coordinates.", validation_error=True
+        )
+    selected = set(sections) if sections is not None else SECTIONS
     retrieved_at = _now()
     caveats: list[str] = []
     resolve_status = DATA_STATUS_SUCCESS
@@ -181,70 +268,60 @@ async def get_area_profile(location: str) -> dict:
                 region_name = node.get("name")
             elif lvl == "province":
                 province_name = node.get("name")
-            elif lvl in ("city", "municipality"):
+            elif lvl in ("city", "municipality") and not locality_name:
                 locality_name = node.get("name")
     elif not matched and resolve_status == DATA_STATUS_SUCCESS:
         caveats.append(
-            f"'{location}' did not resolve to a PSGC record; PSA statistics "
-            "(which key on region) are omitted. Hazard and weather use the raw "
-            "place string."
+            f"'{location}' did not resolve uniquely. Choose an alternative or provide a PSGC code."
         )
 
-    # Fan out. PSA stats need a resolved region; hazard/weather work on the raw
-    # string, so they always run even when PSGC resolution failed.
-    tasks: dict[str, asyncio.Task] = {
-        "hazard": asyncio.create_task(assess_area_risk(location)),
-        "weather": asyncio.create_task(get_weather_forecast(location, days=3)),
-        "labor": asyncio.create_task(get_labor_stats()),
-        # National figures let a caller read a place's number against the
-        # country's without a second tool call. Fetched here, in the same
-        # gather, so national_reference costs no extra latency.
-        "national_population": asyncio.create_task(get_population_stats()),
-        "national_poverty": asyncio.create_task(get_poverty_stats()),
-    }
+    tasks = {}
 
-    # A resolved city or province must report its own numbers, not the
-    # containing region's total. Before this fix, Tacloban, a city, showed
-    # Region VIII's multi-million total. Population now uses the PSGC code
-    # directly (v0.6.1 added that parameter to get_population_stats). Poverty
-    # has no psgc_code parameter, so it falls back to the containing
-    # province, the most specific level its PXWeb table carries. A
-    # region-level query, or a match with no province node in the chain,
-    # keeps the region-name path for both.
-    place_more_specific_than_region = matched and (resolved.get("level") or "") not in (
-        "",
-        "region",
-    )
-    if place_more_specific_than_region and resolved.get("psgc_code"):
-        tasks["population"] = asyncio.create_task(
-            get_population_stats(psgc_code=resolved["psgc_code"])
-        )
-    elif region_name:
-        tasks["population"] = asyncio.create_task(get_population_stats(region=region_name))
+    def add(key, fn, *args, **kwargs):
+        if key in selected and matched:
+            tasks[key] = _bounded(fn(*args, **kwargs))
 
-    poverty_area = (province_name if place_more_specific_than_region else None) or region_name
-    if poverty_area:
-        tasks["poverty"] = asyncio.create_task(get_poverty_stats(region=poverty_area))
-
-    # Regional CPI stays on region_name. PSA's public contract for
-    # get_inflation_stats is region-level: "area: Region or Philippines". A
-    # few designated price-monitoring cities, such as City of Tacloban,
-    # appear in the underlying table too. Matching those select cities would
-    # be inconsistent, not a general fix.
-    if region_name:
-        tasks["inflation"] = asyncio.create_task(get_inflation_stats(area=region_name))
-
-    # An unresolved place has no province, region, or verified locality name,
-    # so search_infra_projects(province=None, region=None) would return the
-    # national notice listing and the profile would report it as this
-    # place's own count. Skip the search instead of guessing.
+    canonical = resolved.get("psgc_10digit_code")
+    province_name = province_name or resolved.get("geographic_province_name")
+    poverty_area = province_name or region_name
     if matched:
-        infra_filter = province_name or locality_name
-        tasks["infra"] = asyncio.create_task(
-            search_infra_projects(province=infra_filter, region=region_name, limit=100)
-        )
-    else:
-        caveats.append("Infra notice search needs a resolved place; procurement block skipped.")
+        center = {} if latitude is None else dict(center_lat=latitude, center_lon=longitude)
+        point = {} if latitude is None else dict(latitude=latitude, longitude=longitude)
+        add("hazard", assess_area_risk, location, **center)
+        add("weather", get_weather_forecast, location, days=3, **point)
+        add("labor", get_labor_stats)
+        if resolved.get("level") != "region" and resolved.get("psgc_code"):
+            add("population", get_population_stats, psgc_code=resolved["psgc_code"])
+        elif region_name:
+            add("population", get_population_stats, region=region_name)
+        if region_name:
+            add("inflation", get_inflation_stats, area=region_name)
+        if resolved.get("level") != "barangay":
+            add(
+                "infra",
+                search_infra_projects,
+                province=province_name or locality_name,
+                region=region_name,
+                limit=100,
+            )
+        if canonical:
+            if "poverty" in selected:
+                tasks["poverty"] = asyncio.sleep(0, result=local.family_result(canonical))
+            if "people" in selected:
+                tasks["people"] = _bounded(local.observations(resolved, [local.PEOPLE]))
+            if "local_labor" in selected:
+                tasks["local_labor"] = _bounded(local.observations(resolved, [local.EMPLOYMENT]))
+            if resolved["level"] in {"city", "municipality", "province"}:
+                add("finance", accounts, resolved)
+        elif poverty_area:
+            add("poverty", get_poverty_stats, region=poverty_area)
+        if "national_reference" in selected:
+            tasks["national_population"] = _bounded(get_population_stats())
+            tasks["national_poverty"] = (
+                asyncio.sleep(0, result=local.family_result("PH"))
+                if canonical
+                else _bounded(get_poverty_stats())
+            )
 
     gathered = await asyncio.gather(*tasks.values(), return_exceptions=True)
     results = dict(zip(tasks.keys(), gathered))
@@ -258,6 +335,39 @@ async def get_area_profile(location: str) -> dict:
             return None
         data, status = _unwrap(results[name], caveats, label)
         blocks[name] = status
+        raw = results[name]
+        if isinstance(raw, dict) and (
+            (name == "hazard" and raw.get("blocks")) or name == "weather"
+        ):
+            data = raw
+        if isinstance(raw, dict) and status == "success":
+            caveats.extend(f"{label}: {c}" for c in raw.get("caveats", []))
+        if name in {
+            "hazard",
+            "weather",
+            "infra",
+            "population",
+            "poverty",
+            "inflation",
+            "labor",
+        } and not isinstance(raw, dict):
+            health.record_observation(label, status)
+        if isinstance(raw, dict) and name in {
+            "population",
+            "poverty",
+            "inflation",
+            "labor",
+            "hazard",
+            "weather",
+            "infra",
+        }:
+            period = (
+                raw.get("forecast_issued")
+                or raw.get("year")
+                or raw.get("reference_period")
+                or raw.get("reference_year")
+            )
+            health.record_observation(label, status, period, raw.get("data_retrieved_at"))
         return data
 
     population = _take("population", "PSA population") or {}
@@ -280,29 +390,139 @@ async def get_area_profile(location: str) -> dict:
 
     pop_value = population.get("population")
     infra_count: int | None = len(infra) if infra is not None else None
-    # Zero notices is a genuine negative, not an undersized sample of a real
-    # signal, so it takes no coverage caveat and keeps its plain 0.0 rate.
-    infra_coverage = infra_sample_coverage(infra_count) if infra_count else None
-    infra_sufficient = bool(infra_coverage and infra_coverage["sufficient_for_per_capita"])
-    infra_per_100k: float | None = None
-    if (infra_sufficient or infra_count == 0) and isinstance(pop_value, int) and pop_value > 0:
-        infra_per_100k = round(infra_count / pop_value * 100_000, 2)
-
+    coverage = infra_sample_coverage(infra_count) if infra_count is not None else None
     correlations = {
         "infra_notice_count": infra_count,
-        "infra_notices_per_100k_population": infra_per_100k,
+        "infra_notices_per_100k_population": None,
         "infra_sample_size": infra_count,
-        "note": (
-            "infra_notices_per_100k_population normalizes the PhilGEPS notice "
-            "count by the PSA regional population so the figure is comparable "
-            "across regions. PhilGEPS notice counts reflect the latest ~100 "
-            "notices window, not a complete regional census of projects."
-        ),
+        "note": "Matches in a rolling PhilGEPS listing. Coverage does not support a per-capita rate.",
     }
-    if infra_coverage is not None and not infra_sufficient:
-        correlations["infra_coverage_caveat"] = infra_coverage["coverage_caveat"]
-        caveats.append(infra_coverage["coverage_caveat"])
-
+    if coverage:
+        warning = coverage.get("coverage_caveat") or correlations["note"]
+        correlations["infra_coverage_caveat"] = warning
+        caveats.append(warning)
+    finance = _take("finance", "COA accounts") or {}
+    reports = finance.get("reports") or []
+    latest = reports[-1] if reports else {}
+    observations = {}
+    for section, metric in [("people", local.PEOPLE), ("local_labor", local.EMPLOYMENT)]:
+        bundle = _take(section, metric) or {}
+        if bundle:
+            blocks[section] = bundle["blocks"][metric]
+            if bundle["observations"]:
+                row = bundle["observations"][-1]
+                observations[metric] = {**row, "reference_period": row["year"], "exact_place": True}
+    for key in ("revenue_php", "expenses_php", "assets_php", "liabilities_php"):
+        if latest:
+            observations[key] = {k: v for k, v in latest.items() if not k.endswith("_php")}
+            observations[key].update(
+                value=latest[key],
+                exact_place=True,
+                reference_period=latest["year"],
+                method=latest["standard"],
+                metric=key,
+            )
+    exact_poverty = bool(canonical and canonical == poverty.get("psgc_code")) or (
+        not canonical
+        and resolved.get("level") in {"province", "region"}
+        and poverty.get("region") == locality_name
+    )
+    for key, block, raw, value, area, period, unit, exact in [
+        (
+            "population",
+            "population",
+            population,
+            pop_value,
+            population.get("geography"),
+            population.get("year"),
+            "persons",
+            bool(
+                canonical
+                and population.get("psgc_code") in {canonical, resolved.get("psgc_code")}
+                and population.get("psgc_code")
+            ),
+        ),
+        (
+            local.FAMILY,
+            "poverty",
+            poverty,
+            poverty.get(local.FAMILY),
+            poverty.get("region"),
+            poverty.get("reference_year"),
+            "percent",
+            exact_poverty,
+        ),
+        (
+            "headline_inflation_pct",
+            "inflation",
+            inflation,
+            inflation.get("headline_inflation_pct"),
+            inflation.get("area"),
+            inflation.get("reference_period"),
+            "percent",
+            resolved.get("level") == "region",
+        ),
+        (
+            "employment_rate_pct",
+            "labor",
+            labor,
+            labor.get("employment_rate_pct"),
+            "Philippines",
+            labor.get("reference_period"),
+            "percent",
+            False,
+        ),
+    ]:
+        if block in tasks:
+            observations[key] = {
+                k: raw.get(k)
+                for k in (
+                    "source",
+                    "source_table",
+                    "source_page",
+                    "psgc_code",
+                    "denominator",
+                    "method",
+                    "cv_pct",
+                    "lower",
+                    "upper",
+                    "interval_level_pct",
+                    "qualifier",
+                    "reference_date",
+                    "data_retrieved_at",
+                )
+            }
+            observations[key].update(
+                value=value,
+                geography=area,
+                reference_period=period,
+                unit=unit,
+                exact_place=exact,
+                metric=key,
+                source_url=raw.get("source_url") or raw.get("source_table"),
+                data_status=blocks[block],
+            )
+    if "infra" in tasks:
+        observations["infra_notice_count"] = dict(
+            value=infra_count,
+            unit="notice matches",
+            source="PhilGEPS",
+            geography=province_name or locality_name,
+            reference_period="rolling listing",
+            method="sample",
+            source_url="https://www.philgeps.gov.ph/",
+            data_retrieved_at=retrieved_at.isoformat(),
+            exact_place=False,
+        )
+    if "hazard" in tasks:
+        observations["earthquake_risk_level"] = dict(
+            value=None,
+            source=hazard.get("source"),
+            source_url=hazard.get("source_url"),
+            data_retrieved_at=hazard.get("data_retrieved_at"),
+            exact_place=False,
+            method="Activity cannot establish risk",
+        )
     # national_reference reads the place's own numbers against the country's.
     # A share or a gap is only meaningful when both sides come from the same
     # census or survey round, so a vintage mismatch withholds the figure and
@@ -346,6 +566,12 @@ async def get_area_profile(location: str) -> dict:
                 f"{place_poverty_year}, national {national_poverty_year}); "
                 "poverty_gap_pct_points withheld."
             )
+        elif place_poverty_year == national_poverty_year and (
+            not exact_poverty
+            or poverty.get("denominator", "families") != "families"
+            or national_poverty.get("denominator", "families") != "families"
+        ):
+            caveats.append("Family poverty gap withheld because geography or denominator differs.")
         elif place_poverty_year == national_poverty_year:
             poverty_gap_pct_points = round(place_poverty_pct - national_poverty_pct, 1)
         else:
@@ -367,6 +593,7 @@ async def get_area_profile(location: str) -> dict:
     return {
         "query": location,
         "resolved": {
+            **resolved,
             "matched": matched,
             "name": locality_name,
             "region": region_name,
@@ -374,7 +601,7 @@ async def get_area_profile(location: str) -> dict:
             "psgc_code": resolved.get("psgc_code"),
             "level": resolved.get("level"),
             "alternatives": resolved.get("alternatives") or [],
-            "hierarchy": [{"level": n.get("level"), "name": n.get("name")} for n in chain],
+            "hierarchy": chain,
         },
         "demographics": {
             "population": pop_value,
@@ -390,8 +617,14 @@ async def get_area_profile(location: str) -> dict:
             "poverty_reference_year": poverty.get("reference_year"),
             "poverty_source_table": poverty.get("source_table"),
             "poverty_area": poverty.get("region"),
+            "poverty_psgc_code": poverty.get("psgc_code"),
+            local.PEOPLE: observations.get(local.PEOPLE, {}).get("value"),
         },
+        "observations": observations,
+        "briefing": _brief(locality_name, observations, language, weather, hazard),
+        "finance": latest,
         "economy": {
+            local.EMPLOYMENT: observations.get(local.EMPLOYMENT, {}).get("value"),
             "headline_inflation_pct": inflation.get("headline_inflation_pct"),
             "inflation_area": inflation.get("area"),
             "inflation_reference_period": inflation.get("reference_period"),
@@ -407,7 +640,8 @@ async def get_area_profile(location: str) -> dict:
             "sample": infra[:5] if infra else [],
         },
         "hazard": {
-            "earthquake_risk_level": hazard.get("earthquake_risk_level"),
+            **hazard,
+            "earthquake_risk_level": None,
             "recent_earthquakes_30d": hazard.get("recent_earthquakes_30d"),
             "max_magnitude_30d": hazard.get("max_magnitude_30d"),
             "typhoon_signal_active": hazard.get("typhoon_signal_active"),
@@ -416,6 +650,7 @@ async def get_area_profile(location: str) -> dict:
             "volcano_alerts_scope": hazard.get("volcano_alerts_scope"),
         },
         "weather": {
+            **weather,
             "data_source": weather.get("data_source"),
             "forecast_issued": weather.get("forecast_issued"),
             "days": weather.get("days", []),
@@ -423,12 +658,21 @@ async def get_area_profile(location: str) -> dict:
         "correlations": correlations,
         "national_reference": national_reference,
         "blocks": blocks,
+        "data_status": (
+            "unavailable"
+            if resolve_status == "unavailable"
+            else "invalid_request"
+            if not matched
+            else "indeterminate"
+            if any(v in _OUTAGE_STATUSES for v in blocks.values())
+            else "success"
+        ),
         "upstream_error": any(v in _OUTAGE_STATUSES for v in blocks.values()),
         "caveats": caveats,
         "assessment_datetime": retrieved_at.isoformat(),
         "source": "PSGC + PSA + PhilGEPS + PHIVOLCS + PAGASA",
         "source_url": (
-            "https://psgc.gitlab.io/api/, https://openstat.psa.gov.ph/PXWeb/api/v1/en/, "
+            "https://psa.gov.ph/classification/psgc, https://openstat.psa.gov.ph/PXWeb/api/v1/en/, "
             "https://www.philgeps.gov.ph/, https://earthquake.phivolcs.dost.gov.ph/, "
             "https://bagong.pagasa.dost.gov.ph/"
         ),

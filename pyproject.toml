@@ -1,7 +1,7 @@
 [project]
 name = "ph-civic-data-mcp"
 dynamic = ["version"]
-description = "MCP server for Philippine civic data: the full PSA OpenSTAT statistical catalog, PSGC locations, infra spending accountability, PSA economy (inflation, labor, poverty, population), one-call area profiles, earthquakes, weather, typhoons, procurement, solar/climate, air quality, vegetation"
+description = "Philippine civic data MCP server for local statistics, fiscal accounts, procurement, weather and hazards"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -43,6 +43,7 @@ Repository = "https://github.com/xmpuspus/ph-civic-data-mcp"
 Issues = "https://github.com/xmpuspus/ph-civic-data-mcp/issues"
 
 [project.scripts]
+ph-civic-procurement-cache = "ph_civic_data_mcp.sources.procurement_archive:main"
 ph-civic-data-mcp = "ph_civic_data_mcp.server:main"
 
 [build-system]

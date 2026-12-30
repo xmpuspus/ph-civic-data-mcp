@@ -68,3 +68,21 @@ def snapshot() -> dict[str, dict[str, Any]]:
 def reset() -> None:
     """Clear the registry. Test-only. A running server never calls this."""
     _REGISTRY.clear()
+    _OBSERVATIONS.clear()
+
+
+_OBSERVATIONS: dict[str, dict] = {}
+
+
+def record_observation(provider: str, status: str, vintage=None, retrieved_at=None):
+    """Called after validation. An outage does not erase the last usable period."""
+    item = _OBSERVATIONS.setdefault(provider, {})
+    item.update(last_check_at=datetime.now(timezone.utc).isoformat(), last_status=status)
+    if status == "success":
+        item.update(last_usable_at=retrieved_at or item["last_check_at"], reference_period=vintage)
+    elif status in {"unavailable", "indeterminate"}:
+        item["last_failure_at"] = item["last_check_at"]
+
+
+def observations():
+    return {name: dict(value) for name, value in _OBSERVATIONS.items()}

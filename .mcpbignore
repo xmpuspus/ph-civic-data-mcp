@@ -71,3 +71,7 @@ docs/record_all.sh
 docs/archive/
 docs/latent-bugs.md
 docs/SUBMISSIONS.md
+.git
+src/
+CHANGELOG.md
+docs/

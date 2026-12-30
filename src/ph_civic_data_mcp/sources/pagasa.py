@@ -348,16 +348,14 @@ async def get_weather_forecast(
 
     Uses the PAGASA TenDay API when PAGASA_API_TOKEN is set, and falls
     back to Open-Meteo when the token is absent or the PAGASA call fails.
-    This tool sets no `data_status` field on a success or an
-    unknown-location result. Check `data_source` and `caveats` instead.
+    Supply latitude and longitude for a location outside the coordinate index.
     Examples:
 
       get_weather_forecast("Manila")             3-day default forecast
       get_weather_forecast("Cebu City", days=2)  2-day forecast
       get_weather_forecast("Wakanda")             unknown location, no coordinates found
 
-    On failure, a location with no known coordinates returns days: [] and
-    a caveat, with no data_status or upstream_error key. An Open-Meteo
+    On failure, a missing coordinate returns data_status "empty". An Open-Meteo
     fetch failure, or a PSGC outage during location resolution, returns
     data_status "unavailable", upstream_error: true, days: [], and the
     real error in caveats. An Open-Meteo response with no daily forecast
@@ -423,18 +421,16 @@ async def get_weather_forecast(
             data_source="open_meteo",
         )
     if coords is None:
-        return {
-            "location": location,
-            "caveats": [
-                f"No coordinates known for '{location}'. Try a major city such as Manila or Cebu.",
-            ],
-            "days": [],
-            "data_source": "open_meteo",
-            "data_retrieved_at": _now().isoformat(),
-            "source": "Open-Meteo",
-            "source_url": "https://api.open-meteo.com/v1/forecast",
-            "license": "Open-Meteo CC-BY 4.0",
-        }
+        return failure_result(
+            "Open-Meteo",
+            OPEN_METEO_BASE,
+            f"No coordinates known for '{location}'. Provide latitude and longitude.",
+            location=location,
+            days=[],
+            data_source="open_meteo",
+            data_status="empty",
+            license="Open-Meteo CC-BY 4.0",
+        )
 
     lat, lng = coords
     try:

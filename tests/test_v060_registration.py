@@ -92,12 +92,17 @@ async def test_every_tool_carries_title_and_read_only_annotations():
 
 
 @pytest.mark.asyncio
-async def test_only_the_in_process_tool_is_closed_world():
+async def test_only_health_and_the_bundled_location_index_are_closed_world():
     """A tool that calls an upstream service must declare openWorldHint."""
     from ph_civic_data_mcp.server import mcp
 
     closed = {t.name for t in await mcp.list_tools() if t.annotations.open_world_hint is False}
-    assert closed == {"get_data_freshness"}, closed
+    assert closed == {
+        "get_data_freshness",
+        "resolve_ph_location",
+        "list_admin_units",
+        "get_location_hierarchy",
+    }, closed
 
 
 @pytest.mark.asyncio

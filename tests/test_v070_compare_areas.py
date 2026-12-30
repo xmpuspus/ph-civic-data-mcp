@@ -64,14 +64,14 @@ def _profile(
 
 
 def _install(monkeypatch, by_location: dict[str, dict]):
-    async def _fake(location: str) -> dict:
+    async def _fake(location: str, *, sections) -> dict:
         return by_location[location]
 
     monkeypatch.setattr(compare, "get_area_profile", _fake)
 
 
 def _install_never_called(monkeypatch):
-    async def _fake(location: str) -> dict:
+    async def _fake(location: str, *, sections) -> dict:
         raise AssertionError(f"get_area_profile must not be called for {location!r}")
 
     monkeypatch.setattr(compare, "get_area_profile", _fake)
@@ -198,7 +198,7 @@ async def test_compare_one_unresolved_location_is_indeterminate(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_compare_upstream_exception_leaves_a_row_with_no_resolved_name(monkeypatch):
-    async def _fake(location: str) -> dict:
+    async def _fake(location: str, *, sections) -> dict:
         if location == "Cebu City":
             return _profile(name="Cebu City")
         raise RuntimeError("boom")
@@ -468,7 +468,7 @@ async def test_compare_unknown_vintage_next_to_a_dated_row_is_not_comparable(mon
 @pytest.mark.parametrize(
     "metric,period,area,value,status,comparable,transport",
     [
-        ("headline_inflation_pct", "2026 July", "Region XI", 0.0, "success", True, "success"),
+        ("headline_inflation_pct", "2026 July", "Region XI", 0.0, "success", False, "success"),
         ("headline_inflation_pct", "2026 July", "Region VII", 0.0, "success", False, "success"),
         ("headline_inflation_pct", "2026 June", "Region XI", 2.0, "success", False, "success"),
         ("headline_inflation_pct", None, "Region XI", 2.0, "success", False, "success"),

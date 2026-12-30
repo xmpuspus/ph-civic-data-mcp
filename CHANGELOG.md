@@ -4,7 +4,27 @@ All notable changes to `ph-civic-data-mcp` are recorded here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.8.1] - Unreleased
+## [1.0.0] - 2026-12-30
+
+### Local accounts, allotments and public contracts
+
+- Resolve names and both code lengths with the 2026 Q3 PSGC. Use parent names to narrow the choices.
+- Read family and population poverty separately, with published uncertainty.
+- Compare local employment rates in areas that have annual survey data.
+- Read COA accounts, DBM tax allotments, PhilGEPS awards and DPWH contract progress.
+- Import available quarterly archives with `ph-civic-procurement-cache --year 2025`.
+- Select profile sections and a short English, Filipino or Cebuano briefing.
+- Export comparisons with `format="csv_long"`. Check the measurement status separately from HTTP health.
+
+### Migration from 0.8
+
+- Treat unresolved places and missing warning coverage as unknown.
+- The earthquake risk field is null. Use the activity record and its time and distance limits.
+- Sampled procurement matches cannot show annual spending. The per-capita field stays null.
+- A missing poverty cell and a forecast without coordinates now carry the empty status.
+- Check block states, alternatives and comparability for each metric before you show a value.
+
+### Changes from the 0.8.1 development branch
 
 ### Added
 

@@ -1063,14 +1063,20 @@ async def get_poverty_stats(region: str | None = None) -> dict:
     data_status "invalid_request" and validation_error true. A table with no
     matching incidence measure, or a cell whose values field is not a list,
     sets data_status "indeterminate" and upstream_error true. A published
-    ".." cell for the region and year sets no error flag and no data_status.
-    Check caveats instead. A subsistence-table failure sets upstream_error
+    ".." cell sets data_status to "empty". Explicit city labels such as
+    "City of Tacloban" use PSA's 2025 report (family incidence only). A subsistence-table failure sets upstream_error
     true on an otherwise valid poverty figure, but leaves data_status at
     "success".
 
     Args:
         region: PH region (None returns national).
     """
+    if region:
+        from ph_civic_data_mcp.sources.local_statistics import city_code, family_result
+
+        code = city_code(region)
+        if code:
+            return family_result(code)
     key = cache_key({"tool": "poverty", "region": region})
     cache = CACHES["psa_poverty"]
     if key in cache:
@@ -1190,20 +1196,18 @@ async def get_poverty_stats(region: str | None = None) -> dict:
                 region=geo_text,
                 poverty_incidence_pct=None,
             )
-        # The call worked, so this is a real gap in PSA's data, not an outage.
-        # _err would say upstream_error and send the agent back to retry.
-        return {
-            "region": geo_text,
-            "poverty_incidence_pct": None,
-            "caveats": [
-                "PSA published no poverty figure for this area and year "
-                f"({year_text}). PSA writes '..' for a cell it does not publish."
-            ],
-            "source": "PSA",
-            "source_table": table_url,
-            "license": PSA_LICENSE,
-            "data_retrieved_at": _now().isoformat(),
-        }
+        return failure_result(
+            "PSA",
+            table_url,
+            f"PSA published no poverty figure for this area and year ({year_text}). "
+            "PSA writes '..' for a cell it does not publish.",
+            data_status="empty",
+            region=geo_text,
+            poverty_incidence_pct=None,
+            reference_year=year_int,
+            source_table=table_url,
+            license=PSA_LICENSE,
+        )
 
     subsistence_pct: float | None = None
     if subsistence is not None:

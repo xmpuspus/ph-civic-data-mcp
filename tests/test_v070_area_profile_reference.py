@@ -160,7 +160,7 @@ async def test_poverty_area_names_the_province_a_city_query_borrows(_same_vintag
 
 
 @pytest.mark.asyncio
-async def test_national_reference_computes_share_and_gap_on_matching_vintages(
+async def test_national_reference_computes_share_but_withholds_parent_gap(
     _same_vintage_mocks,
 ):
     profile = await autostitch_module.get_area_profile("Tacloban")
@@ -171,7 +171,8 @@ async def test_national_reference_computes_share_and_gap_on_matching_vintages(
     assert ref["poverty_incidence_pct"] == pytest.approx(15.5)
     assert ref["poverty_year"] == 2023
     assert ref["population_share_pct"] == pytest.approx(round(259_353 / 114_000_000 * 100, 2))
-    assert ref["poverty_gap_pct_points"] == pytest.approx(round(22.3 - 15.5, 1))
+    assert ref["poverty_gap_pct_points"] is None
+    assert any("gap withheld" in c for c in profile["caveats"])
     assert profile["blocks"]["national_population"] == "success"
     assert profile["blocks"]["national_poverty"] == "success"
 
@@ -286,22 +287,20 @@ async def test_infra_per_100k_withheld_below_the_sample_threshold(_same_vintage_
 
     assert corr["infra_notices_per_100k_population"] is None
     assert corr["infra_sample_size"] == 80
-    assert "500-notice" in corr["infra_coverage_caveat"]
-    assert any("500-notice" in c for c in profile["caveats"])
+    assert "per-capita rate is unknown" in corr["infra_coverage_caveat"]
+    assert any("per-capita rate is unknown" in c for c in profile["caveats"])
 
 
 @pytest.mark.asyncio
-async def test_infra_per_100k_computed_above_the_sample_threshold(_same_vintage_mocks, monkeypatch):
+async def test_infra_per_100k_withheld_even_for_large_samples(_same_vintage_mocks, monkeypatch):
     monkeypatch.setattr(autostitch_module, "search_infra_projects", _infra_of_size(600))
 
     profile = await autostitch_module.get_area_profile("Tacloban")
     corr = profile["correlations"]
 
-    assert corr["infra_notices_per_100k_population"] == pytest.approx(
-        round(600 / 259_353 * 100_000, 2)
-    )
+    assert corr["infra_notices_per_100k_population"] is None
     assert corr["infra_sample_size"] == 600
-    assert "infra_coverage_caveat" not in corr
+    assert corr["infra_coverage_caveat"]
 
 
 @pytest.mark.asyncio
