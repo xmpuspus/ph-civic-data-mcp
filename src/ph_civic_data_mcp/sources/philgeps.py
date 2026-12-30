@@ -38,6 +38,32 @@ _REGION_NAME_RE = re.compile(
 )
 
 
+def _matches_region(region: str, *fields: str) -> bool:
+    # The census index displays "Region VII (Central Visayas)". The portal
+    # may give either part. Never match Region VII inside Region VIII.
+    names = re.fullmatch(r"(.+?) \(([^)]+)\)", region)
+    aliases = names.groups() if names else (region,)
+    if region in {"region xiii", "caraga"}:
+        aliases = ("region xiii", "caraga")
+    # Prefer the portal's structured region over a similarly named municipality.
+    if fields and re.search(r"\bregion\s+[ivx]+(?:-[ab])?\b", fields[0], re.I):
+        fields = fields[:1]
+    if "caraga" in aliases and len(fields) > 1:
+        if fields[0].strip():
+            return fields[0].strip().casefold() == "caraga"
+        agency = fields[1].casefold()
+        if re.search(r"\b(?:regional office\s+caraga|caraga region)\b", agency) or re.fullmatch(
+            r"(?:dpwh|department of public works and highways)\s*[-–]\s*caraga", agency.strip()
+        ):
+            return True
+        aliases = ("region xiii",)
+    return any(
+        re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", field.casefold())
+        for alias in aliases
+        for field in fields
+    )
+
+
 def _infer_region(agency: str | None, region: str | None = None) -> str | None:
     """Best-effort region label from a structured field or agency text.
 
@@ -52,6 +78,8 @@ def _infer_region(agency: str | None, region: str | None = None) -> str | None:
     if numeral:
         return f"Region {numeral.group(1).upper()}"
     name = _REGION_NAME_RE.search(text)
+    if name and name.group(1).lower() == "caraga" and not _matches_region("caraga", "", text):
+        return None
     return name.group(1).upper() if name else None
 
 
@@ -197,7 +225,7 @@ async def search_procurement(
     Args:
         keyword: Search term matched against title + agency + classification.
         agency: Partial match on procuring entity name.
-        region: PH region filter (partial match).
+        region: PH procuring agency region filter (whole tokens).
         date_from / date_to: YYYY-MM-DD bounds on publish date. Drops an
             undated record when either bound is set.
         limit: Max results (default 20, max 100).
@@ -271,7 +299,7 @@ async def search_procurement(
             continue
         if region_lc:
             record_region = (record.region or "").lower()
-            if region_lc not in record_region and region_lc not in record.agency.lower():
+            if not _matches_region(region_lc, record_region, record.agency):
                 continue
         if (from_date or to_date) and record.date_published is None:
             undated_dropped += 1
@@ -427,11 +455,7 @@ async def get_procurement_summary(
     for r in records:
         if agency_lc and agency_lc not in r.agency.lower():
             continue
-        if (
-            region_lc
-            and region_lc not in (r.region or "").lower()
-            and region_lc not in r.agency.lower()
-        ):
+        if region_lc and not _matches_region(region_lc, r.region or "", r.agency):
             continue
         if year and r.date_published is None:
             undated_dropped += 1

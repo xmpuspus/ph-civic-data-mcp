@@ -133,10 +133,11 @@ async def test_a_days_list_of_non_dict_entries_does_not_crash(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_real_success_response_is_cached_by_get_weather_forecast(monkeypatch):
     payload = {
+        "municipality": "Manila",
         "days": [
             {"date": "2026-08-13", "rainfall": 2.0, "min_temp": 24, "max_temp": 31},
             {"date": "2026-08-14", "rainfall": 0, "min_temp": 23, "max_temp": 30},
-        ]
+        ],
     }
     calls = {"n": 0}
 
@@ -414,3 +415,69 @@ async def test_non_date_open_meteo_rows_do_not_cache_a_zero_day_forecast(monkeyp
     result = await pagasa_module.get_weather_forecast("Manila", days=1)
     assert result["data_status"] == "indeterminate"
     assert len(CACHES["pagasa_forecast"]) == 0
+
+
+async def test_province_and_municipality_forecasts_require_provider_identity(monkeypatch):
+    calls = []
+    body = {"province": "Bataan", "days": [{"date": "2026-08-13", "rainfall": 3}]}
+
+    async def fetch(client, method, url, **kwargs):
+        calls.append(kwargs["params"])
+        return _json_response(method, url, body)
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", fetch)
+    result = await pagasa_module.get_weather_forecast("Bataan")
+    assert calls == [{"province": "Bataan"}]
+    assert result["data_source"] == "pagasa_api" and len(result["days"]) == 1
+    body.update(province="Laguna", municipality="Calamba")
+    result = await pagasa_module.get_weather_forecast("Municipality of Calamba")
+    assert result["days"] == [] and result["data_status"] == "indeterminate"
+    assert calls[1:] == [{"municipality": "Municipality of Calamba"}]
+    body.update(province="Misamis Occidental")
+    result = await pagasa_module.get_weather_forecast("Municipality of Calamba")
+    assert result["data_source"] == "pagasa_api" and len(result["days"]) == 1
+
+
+async def test_weather_timestamp_point_and_missing_measurements(monkeypatch):
+    async def point(client, method, url, **kwargs):
+        return _json_response(
+            method,
+            url,
+            {
+                "daily": {
+                    "time": ["2026-09-05", "2026-09-06"],
+                    "temperature_2m_min": ["NaN", 29],
+                    "precipitation_sum": [0, 9],
+                    "windspeed_10m_max": "bad",
+                }
+            },
+        )
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", point)
+    result = await pagasa_module.get_weather_forecast("Station", 1, latitude=12.4, longitude=121.9)
+    assert len(result["days"]) == 1 and result["forecast_issued"] is None
+    assert result["days"][0]["temp_min_c"] is None and result["days"][0]["wind_speed_kph"] is None
+    assert result["source_url"].startswith("https://api.open-meteo.com")
+    assert result["longitude"] == pytest.approx(121.9)
+
+    async def token(client, method, url, **kwargs):
+        return _json_response(
+            method,
+            url,
+            [
+                {
+                    "municipality": "Manila",
+                    "issued_at": "2026-09-05T01:00:00+08:00",
+                    "days": [
+                        {"date": "2026-09-05", "rainfall": "NaN"},
+                        {"date": "2026-09-06", "rainfall": 0},
+                    ],
+                }
+            ],
+        )
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", token)
+    result = await pagasa_module.get_weather_forecast("Manila", 2)
+    assert result["forecast_issued"] and len(result["days"]) == 1
+    assert result["days"][0]["rainfall_mm"] == 0
+    assert result["source_url"].startswith("https://tenday.pagasa.dost.gov.ph")

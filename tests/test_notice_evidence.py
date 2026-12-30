@@ -120,3 +120,11 @@ async def test_budget_subtotal_counts_only_reported_bids_from_matching_region(mo
     assert summary["amount_type"] == "observed approved bid budget subtotal"
     assert summary["actual_spending_php"] is None
     assert summary["sufficient_for_per_capita"] is False
+
+
+async def test_region_numerals_match_whole_tokens_in_search_and_summary(listing):
+    rows = await philgeps.search_procurement("", region="Region VII")
+    assert [r["reference_number"] for r in rows] == ["9082", "9084"]
+    assert (await philgeps.get_procurement_summary(region="Region VII"))["total_count"] == 2
+    assert philgeps._infer_region("Municipal Government - Caraga") is None
+    assert philgeps._infer_region("DPWH - CARAGA") == "CARAGA"

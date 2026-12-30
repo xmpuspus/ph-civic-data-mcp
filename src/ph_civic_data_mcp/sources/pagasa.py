@@ -208,22 +208,44 @@ def _weather_code_description(code: float | None) -> str | None:
     return codes.get(int(code), f"Weather code {int(code)}")
 
 
-async def _pagasa_api_forecast(location: str, days: int, token: str) -> dict | None:
+async def _tenday_matches(record: dict, place: dict) -> bool:
+    """Confirm the provider's stated area before assigning the caller's label."""
+    province = record.get("province")
+    city = record.get("city")
+    municipality = record.get("municipality")
+    if any(
+        value is not None and not isinstance(value, str) for value in (province, city, municipality)
+    ):
+        return False
+    if place["level"] == "province":
+        if municipality or city or not province:
+            return False
+        label = province.strip()
+        if not label.lower().endswith(" province") and not label.lower().startswith("province of "):
+            label = "Province of " + label
+    else:
+        if not (city or municipality) or (city and municipality and city != municipality):
+            return False
+        label = (city or municipality).strip()
+        if province:
+            label += ", " + province.strip()
+    actual = await exact_place(label)
+    if not actual or actual["psgc_10digit_code"] != place["psgc_10digit_code"]:
+        return False
+    code = record.get("psgc_code") or record.get("psgc")
+    return code is None or str(code) in {place.get("psgc_code"), place["psgc_10digit_code"]}
+
+
+async def _pagasa_api_forecast(
+    location: str, days: int, token: str, *, place: dict | None = None
+) -> dict | None:
     headers = {"Authorization": f"Bearer {token}"}
-    params = {"municipality": location}
+    field = "province" if place and place["level"] == "province" else "municipality"
+    params = {field: location}
     try:
         response = await fetch_with_retry(
             CLIENT, "GET", f"{PAGASA_API_BASE}/tenday/full", params=params, headers=headers
         )
-        if response.status_code == 404:
-            params = {"province": location}
-            response = await fetch_with_retry(
-                CLIENT,
-                "GET",
-                f"{PAGASA_API_BASE}/tenday/full",
-                params=params,
-                headers=headers,
-            )
         response.raise_for_status()
         payload = response.json()
     except Exception as exc:
@@ -242,6 +264,8 @@ async def _pagasa_api_forecast(location: str, days: int, token: str) -> dict | N
         forecast_record = payload[0]
     else:
         log_stderr(f"PAGASA TenDay API returned an unexpected shape: {type(payload).__name__}")
+        return None
+    if place is not None and not await _tenday_matches(forecast_record, place):
         return None
     raw_days = forecast_record.get("days") or forecast_record.get("forecast") or []
     if not isinstance(raw_days, list):
@@ -269,8 +293,8 @@ async def _pagasa_api_forecast(location: str, days: int, token: str) -> dict | N
         temp_max = entry.get("max_temp")
         if temp_max is None:
             temp_max = entry.get("tmax")
-        daily_forecasts.append(
-            DailyForecast(
+        try:
+            observation = DailyForecast(
                 date=d,
                 temp_min_c=temp_min,
                 temp_max_c=temp_max,
@@ -279,7 +303,13 @@ async def _pagasa_api_forecast(location: str, days: int, token: str) -> dict | N
                 wind_direction=entry.get("wind_direction"),
                 weather_description=entry.get("weather") or entry.get("description"),
             )
-        )
+        except (ValueError, TypeError, OverflowError):
+            continue
+        values = observation.model_dump(exclude={"date"}, exclude_none=True)
+        if any(isinstance(v, float) and not isfinite(v) for v in values.values()):
+            continue
+        if any(v != "" for v in values.values()):
+            daily_forecasts.append(observation)
 
     if not daily_forecasts:
         return None
@@ -374,11 +404,13 @@ async def get_weather_forecast(
         return cache[key]
 
     token = os.environ.get("PAGASA_API_TOKEN")
+    attempted_tenday = False
     try:
         if not explicit_point and token and "," not in location and not location.strip().isdigit():
             place = await exact_place(location)
-            if place and place["level"] in {"city", "municipality"}:
-                result = await _pagasa_api_forecast(location, days, token)
+            if place and place["level"] in {"city", "municipality", "province"}:
+                attempted_tenday = True
+                result = await _pagasa_api_forecast(location, days, token, place=place)
                 if result:
                     cache[key] = result
                     return result
@@ -392,6 +424,17 @@ async def get_weather_forecast(
             location=location,
             days=[],
             data_source="open_meteo",
+        )
+    if coords is None and attempted_tenday:
+        return failure_result(
+            "PAGASA",
+            PAGASA_API_BASE,
+            "PAGASA could not verify this forecast. Supply coordinates to try Open-Meteo.",
+            location=location,
+            days=[],
+            data_source="pagasa_api",
+            data_status=DATA_STATUS_INDETERMINATE,
+            license=PAGASA_LICENSE,
         )
     if coords is None:
         return failure_result(

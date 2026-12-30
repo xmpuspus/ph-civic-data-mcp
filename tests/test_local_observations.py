@@ -216,6 +216,9 @@ async def test_point_and_partial_weather(monkeypatch):
     r = await autostitch.get_area_profile("Manila", ["hazard", "weather"], "fil", 14.6, 120.98)
     assert r["blocks"]["hazard"] == "indeterminate"
     assert r["hazard"]["recent_earthquakes_30d"] == 3
+    assert r["hazard"]["blocks"]["typhoon"] == "unavailable"
+    assert r["weather"]["source_url"] == "https://open-meteo.com"
+    assert r["resolved"]["hierarchy"][-1]["level"] == "city"
     assert any("Taya ng panahon" in line and "31 °C" in line for line in r["briefing"]["lines"])
     assert forecast.await_args.kwargs["latitude"] == 14.6
     assert events.await_args.kwargs["center_lon"] == 120.98
@@ -328,6 +331,9 @@ async def test_regional_alert_cannot_select_a_municipality_in_another_region():
     barangay = await resolve_ph_location("0203129002")
     assert not _scope_alerts([{**warning, "areas": ["Cebu"]}], [barangay], now)
     assert _matches_region("region xiii (caraga)", "", "DPWH - CARAGA", "Project")
+    assert not _matches_region(
+        "region xiii (caraga)", "", "Municipal Government - Caraga", "Project in Davao Oriental"
+    )
     region = await resolve_ph_location("Caraga, Philippines")
     assert region["level"] == "region"
     assert _scope_alerts([warning], [region], now)
@@ -388,3 +394,41 @@ async def test_unsupported_geography_and_unreported_accounts_are_empty(monkeypat
     )
     result = await compare.compare_areas(["Tacloban", "Bacolod City"], ["revenue_php"])
     assert result["data_status"] == "empty" and not result["upstream_error"]
+
+
+async def test_common_aliases_are_tied_to_current_psgc_codes():
+    for query, code in {
+        "GenSan": "1230800000",
+        "CDO": "1030500000",
+        "BGC": "1381500000",
+        "Bangsamoro": "1900000000",
+        "Region 18": "1800000000",
+        "Region 4a": "0400000000",
+        "Region 4b": "1700000000",
+        "Region 8": "0800000000",
+        "MM": "1300000000",
+    }.items():
+        resolved = await resolve_ph_location(query)
+        assert resolved["psgc_10digit_code"] == code and resolved["match_score"] == 1
+
+
+async def test_comparisons_reject_wrong_place_and_malformed_sections():
+    assert (await autostitch.get_area_profile("Tacloban", ["incomes"]))["validation_error"]
+    ambiguous = await autostitch.get_area_profile("Calamba", ["weather"])
+    assert ambiguous["validation_error"] and any("alternative" in c for c in ambiguous["caveats"])
+    result = await compare.compare_areas(["Manila", "Cebu City"], ["unpublished_metric"])
+    assert "revenue_php" in str(result["caveats"])
+    profile = {
+        "resolved": {"psgc_10digit_code": "0831600000"},
+        "demographics": {"poverty_psgc_code": "0803700000", "poverty_incidence_pct": 10.0},
+    }
+    assert compare._extract_metric(profile, "poverty_incidence_pct") is None
+    assert not compare._census_matches(
+        {"level": "city", "psgc_code": "083160000", "resolved_name": "Tacloban"},
+        {
+            "observation_level": "city",
+            "observation_geography": "Tacloban",
+            "observation_psgc_code": "0803700000",
+            "row_psgc_10digit_code": "0831600000",
+        },
+    )

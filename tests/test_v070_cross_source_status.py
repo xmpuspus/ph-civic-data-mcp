@@ -239,3 +239,40 @@ async def test_wind_signal_must_match_the_place_and_time(monkeypatch, area, expi
         assert result["active_typhoon_name"] == "Teststorm"
     else:
         assert result["active_typhoon_name"] is None
+
+
+async def test_unresolved_cap_signal_prevents_a_false_all_clear(monkeypatch):
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", AsyncMock(return_value=_feed()))
+    monkeypatch.setattr(cs, "get_active_typhoons", _empty())
+    monkeypatch.setattr(cs, "get_volcano_status", _empty())
+    monkeypatch.setattr(
+        cs,
+        "get_weather_alerts",
+        AsyncMock(
+            return_value=[
+                {
+                    "issued_at": "2026-12-15T17:00:00+08:00",
+                    "expires_at": "2026-12-15T21:00:00+08:00",
+                    "event": "Tropical Cyclone Wind Signal No. 1",
+                    "areas": ["Caraga"],
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        cs,
+        "resolve_ph_location",
+        AsyncMock(
+            return_value={
+                "matched": True,
+                "name": "Region XIII (Caraga)",
+                "level": "region",
+                "psgc_code": "1600000000",
+            }
+        ),
+    )
+    result = await cs.assess_area_risk("Caraga")
+    assert result["typhoon_signal_active"] is None
+    assert any("local scope" in c for c in result["caveats"])
+    monkeypatch.setattr(cs, "get_weather_alerts", _empty())
+    assert (await cs.assess_area_risk("Caraga"))["typhoon_signal_active"] is False

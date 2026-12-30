@@ -532,10 +532,17 @@ async def assess_area_risk(
     if wind_signals:
         fields["typhoon_signal_active"] = True
         fields["active_typhoon_name"] = wind_signals[0]["storm"]
-    elif blocks["typhoons"] == DATA_STATUS_SUCCESS and not results["typhoons"]:
+    elif (
+        blocks["typhoons"] == blocks["alerts"] == DATA_STATUS_SUCCESS
+        and not results["typhoons"]
+        and not any(
+            re.search(r"\b(?:tropical cyclone wind signal|tcws)\b", alert.get("event") or "", re.I)
+            for alert in results["alerts"]
+        )
+    ):
         fields["typhoon_signal_active"] = False
     elif blocks["typhoons"] == DATA_STATUS_SUCCESS:
-        caveats.append("No current wind signal could be confirmed for the selected area.")
+        caveats.append("The warning feeds could not confirm the local scope of wind signals.")
 
     for volcano in results["volcanoes"]:
         level = volcano.get("alert_level")
