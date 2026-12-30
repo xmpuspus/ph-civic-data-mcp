@@ -6,7 +6,7 @@ Checked on 30 December 2026. Each channel publishes separately.
 |---|---|---|
 | [PyPI](https://pypi.org/project/ph-civic-data-mcp/1.0.0/) | 1.0.0 | Compare the wheel and source archive digests with the [version metadata](https://pypi.org/pypi/ph-civic-data-mcp/1.0.0/json). |
 | [GitHub release](https://github.com/xmpuspus/ph-civic-data-mcp/releases/tag/v1.0.0) | v1.0.0 at [79005de](https://github.com/xmpuspus/ph-civic-data-mcp/commit/79005de42a2946fbf4e4f1850ee3493b9654e3d7) | Six attached files cover the wheel, source archive, desktop bundle, two checksum files and SPDX inventory. |
-| [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xmpuspus%2Fph-civic-data-mcp/versions) | Latest listed version was 0.8.0 | The 1.0.0 submission needs a fresh owner sign-in. Check the server version and PyPI package pin in the [Registry manifest](../server.json) against the public record. |
+| [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xmpuspus%2Fph-civic-data-mcp/versions) | [1.0.0](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xmpuspus%2Fph-civic-data-mcp/versions/1.0.0) (active) | Compare the server version and PyPI package pin with the [Registry manifest](../server.json). Both are `1.0.0`. |
 
 Use the [direct install instructions](../README.md#install) for 1.0.0. PyPI and the desktop bundle keep the README from the release commit.
 See [the release procedure](releasing.md) for checks, publication order and recovery.
