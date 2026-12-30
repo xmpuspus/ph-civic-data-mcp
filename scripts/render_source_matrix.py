@@ -14,14 +14,20 @@ from ph_civic_data_mcp.server import SOURCE_CATALOG
 # One short line per source. Keep in step with SOURCE_CATALOG: a new source
 # with no entry here raises, rather than printing a blank cell.
 WHAT_IT_GIVES: dict[str, str] = {
+    "PSA local statistics": "Family and population poverty and annual employment",
+    "PSA small area poverty": "Estimated poverty among people with 90% intervals",
+    "DBM COMPASS": "National Tax Allotments by fiscal year",
+    "COA financial statements": "Reported LGU revenue, expenses, assets and liabilities",
+    "PhilGEPS archives and awards": "Historical procurement rows and award references",
+    "DPWH projects": "Contract details and reported progress",
     "PSGC": "Place codes and names, region down to barangay",
     "PHIVOLCS earthquakes": "Earthquake events and full bulletins",
     "PHIVOLCS volcanoes": "Alert level and bulletin per monitored volcano",
     "PAGASA forecast": "10-day weather forecast, with an Open-Meteo fallback",
     "PAGASA typhoons": "Active typhoon bulletins and weather alerts",
-    "PhilGEPS notices / infra": "Procurement notices, the infra subset, spending summaries",
+    "PhilGEPS notices / infra": "Procurement notices, the infra subset, bid ceilings",
     "PSA OpenSTAT": "Population, poverty, CPI, labor, health, and the full statistical catalog",
-    "Area profile (auto-stitch)": "One place profile composed live from every source below",
+    "Area profile (auto-stitch)": "Place profile with optional sections and sourced figures",
     "NASA POWER": "Daily solar irradiance and climate at any point",
     "Open-Meteo air quality": "PM2.5, PM10, NO2, SO2, O3, CO, and AQI",
     "Open-Meteo flood forecast": "Daily river discharge forecast (GloFAS model) for the nearest river cell",
@@ -44,6 +50,8 @@ def _no_emdash(text: str) -> str:
 
 
 def _format_ttl(seconds: int) -> str:
+    if seconds == 0:
+        return "See source"
     if seconds % 3600 == 0:
         hours = seconds // 3600
         return f"{hours} h"

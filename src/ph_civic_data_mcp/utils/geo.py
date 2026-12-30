@@ -13,6 +13,7 @@ is unavailable (tests) the resolver falls back to the cheap CITY_COORDS-only pat
 from __future__ import annotations
 
 from math import atan2, cos, radians, sin, sqrt
+from unicodedata import combining, normalize
 
 REGION_ALIASES: dict[str, str] = {
     "metro manila": "NCR",
@@ -35,6 +36,12 @@ REGION_ALIASES: dict[str, str] = {
     "region 4a": "Region IV-A",
     "region iv-a": "Region IV-A",
     "mimaropa": "MIMAROPA",
+    "mimaropa region": "MIMAROPA",
+    "negros island region": "Region XVIII",
+    "nir": "Region XVIII",
+    "region 18": "Region XVIII",
+    "region xviii": "Region XVIII",
+    "bangsamoro autonomous region in muslim mindanao": "BARMM",
     "region 4b": "MIMAROPA",
     "region iv-b": "MIMAROPA",
     "bicol": "Region V",
@@ -214,6 +221,18 @@ def city_to_coords(city: str) -> tuple[float, float] | None:
     return None
 
 
+def city_reference(place: dict) -> tuple[float, float] | None:
+    """Only return a point for the specific city that supplied its coordinates."""
+    if place.get("level") != "city":
+        return None
+    name = place["name"].casefold().removeprefix("city of ").removesuffix(" city")
+    name = "".join(char for char in normalize("NFKD", name) if not combining(char))
+    code = {"naga": "0501724000", "san fernando": "0305416000"}.get(name)
+    if code and place.get("psgc_10digit_code") != code:
+        return None
+    return city_to_coords(name)
+
+
 class GeoResolveError(RuntimeError):
     """PSGC name canonicalisation itself failed, so no verdict is known.
 
@@ -227,41 +246,37 @@ class GeoResolveError(RuntimeError):
     """
 
 
-async def resolve_to_coords(query: str) -> tuple[float, float] | None:
-    """Async resolver: try PSGC name canonicalisation, then CITY_COORDS.
-
-    PSGC does not expose coordinates, so this function normalises a query like
-    "Sta. Mesa, Manila" to its canonical PSGC name (e.g. "Manila") and then
-    looks up CITY_COORDS. A known city is served from CITY_COORDS first, so
-    it never reaches the network.
-
-    Raises GeoResolveError when PSGC itself failed, whether by a raised
-    transport error or an `upstream_error` envelope, so a caller can turn
-    that into its own failure envelope instead of reading it as "unknown
-    place". Returns None only for a clean PSGC no-match.
-    """
+async def exact_place(query: str) -> dict | None:
+    """Resolve against the local index before selecting any provider's point."""
     if not query:
         return None
-
-    direct = city_to_coords(query)
-    if direct is not None:
-        return direct
-
     from ph_civic_data_mcp.sources.psgc import resolve_ph_location
 
     try:
-        resolved = await resolve_ph_location(query)
+        place = await resolve_ph_location(query)
     except Exception as exc:
         raise GeoResolveError(str(exc)) from exc
-
-    if isinstance(resolved, dict) and resolved.get("upstream_error"):
-        caveats = resolved.get("caveats") or []
-        detail = caveats[0] if caveats else "PSGC API unavailable"
+    if place.get("upstream_error"):
+        detail = (place.get("caveats") or ["PSGC could not confirm the location"])[0]
         raise GeoResolveError(detail)
+    if not place.get("matched") or place.get("ambiguous") or place.get("match_score", 1) < 1:
+        return None
+    return place
 
-    if not isinstance(resolved, dict) or not resolved.get("matched", True):
+
+async def resolve_to_coords(query: str) -> tuple[float, float] | None:
+    """Only a verified geographic identity can select a city point."""
+    from ph_civic_data_mcp.sources.psgc import PSGCFetchError, known_city
+
+    key = query.strip().casefold()
+    if key in CITY_COORDS:
+        try:
+            return CITY_COORDS[key] if known_city(key) else None
+        except PSGCFetchError as exc:
+            raise GeoResolveError(str(exc)) from exc
+    place = await exact_place(query)
+    if not place:
         return None
-    name = resolved.get("name")
-    if not name:
-        return None
-    return city_to_coords(name)
+    if place.get("lat") is not None and place.get("lng") is not None:
+        return place["lat"], place["lng"]
+    return city_reference(place)

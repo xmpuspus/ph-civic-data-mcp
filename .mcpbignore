@@ -52,6 +52,8 @@ scripts/
 
 # Other bundles in the repo (don't recurse a .mcpb into a .mcpb)
 *.mcpb
+*.sqlite3
+*.sqlite3-*
 
 # Lockfile / dev metadata not needed at runtime
 uv.lock
@@ -71,3 +73,7 @@ docs/record_all.sh
 docs/archive/
 docs/latent-bugs.md
 docs/SUBMISSIONS.md
+.git
+src/
+CHANGELOG.md
+docs/

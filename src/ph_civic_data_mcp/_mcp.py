@@ -20,18 +20,17 @@ mcp = FastMCP(
     and Earth-observation sources.
 
     Start here for place-based questions:
-    - get_area_profile(location) — ONE call that resolves the place to its
-      PSGC code, then composes demographics (population, poverty), economy
-      (inflation, labor), procurement activity, multi-hazard risk (quakes,
-      typhoons, volcano alerts), and the 3-day weather outlook, with per-100k
-      normalization already derived. Prefer this over orchestrating the
-      individual tools yourself.
-    - compare_areas(locations, metrics): 2 to 5 places side by side, one
-      row each (population, poverty, inflation, employment, procurement,
-      quake risk). Sets `comparable: false` plus a caveat when the rows carry
-      different data vintages or admin levels. format="csv" adds an export.
-    - assess_area_risk(location) — hazard-only subset (faster) when you just
-      need earthquake/typhoon/volcano status.
+    - get_area_profile(location, sections, language) resolves identity first.
+      Ask for the relevant sections. Cite each observation's scope, unit and year.
+      Briefings support English (en), Filipino (fil) and Cebuano (ceb).
+    - get_local_indicators reports full-year family and population poverty,
+      municipal estimates and selected annual employment rates.
+    - compare_areas compares 2 to 5 places. Check comparability for each metric.
+      Use format="csv_long" to include sources and reference periods.
+    - get_nta_allocation looks up national tax allotments by place and fiscal year.
+    - get_lgu_finances reports COA statements by fiscal year via BetterGov.
+    - assess_area_risk gives time-limited observations and local warnings.
+      A missing or quiet feed cannot establish safety.
     - resolve_ph_location(query) — PSGC code for a free-text place name.
       Handles nicknames (QC, Gensan, CDO, Metro Manila) and returns an
       `alternatives` list for ambiguous names like "San Juan".
@@ -43,12 +42,14 @@ mcp = FastMCP(
     - PAGASA: 10-day weather forecast, active typhoons, weather alerts,
       list_pagasa_advisory_files for the raw advisory/bulletin/stormsurge
       PDF listing
-    - PhilGEPS: procurement notices. search_procurement covers ALL notices;
-      search_infra_projects is the infra-only subset (construction, roads,
-      flood control) with get_infra_project / summarize_infra_spending on top
+    - PhilGEPS search_procurement and search_infra_projects filter a rolling
+      notice sample. summarize_infra_spending totals published bid ceilings.
+      Distinguish a notice from an award, contract, payment or completion.
+      Use get_procurement_award, query_procurement_archive and get_dpwh_project
+      for award references, imported historical records and progress evidence.
     - PSA OpenSTAT: get_population_stats (2024 Census of Population by
       default, down to barangay level with psgc_code; 2010, 2015 and 2020
-      by year), poverty (2023 Full Year), get_inflation_stats (regional CPI,
+      by year), poverty (see reference year), get_inflation_stats (regional CPI,
       latest published month), get_labor_stats (national LFS rates),
       get_health_indicators.
       For anything outside those curated tables, search the whole ~2,900-table

@@ -24,9 +24,7 @@ from ph_civic_data_mcp.utils.envelope import (
     failure_result,
 )
 
-# The metric allowlist. A request must pick a subset of these; anything else
-# is rejected before any network call. 5 locations x 8 metrics is the hard
-# ceiling this tool can ever return, so no extra truncation logic is needed.
+# Keep the original default columns. Extra indicators are opt-in.
 COMPARE_METRICS: tuple[str, ...] = (
     "population",
     "population_year",
@@ -43,7 +41,7 @@ MAX_LOCATIONS = 5
 
 SOURCE = "PSA, PSGC, PhilGEPS, PHIVOLCS via get_area_profile"
 SOURCE_URL = (
-    "https://psgc.gitlab.io/api/, https://openstat.psa.gov.ph/PXWeb/api/v1/en/, "
+    "https://psa.gov.ph/classification/psgc, https://openstat.psa.gov.ph/PXWeb/api/v1/en/, "
     "https://www.philgeps.gov.ph/, https://earthquake.phivolcs.dost.gov.ph/, "
     "https://bagong.pagasa.dost.gov.ph/"
 )
@@ -64,6 +62,12 @@ _METRIC_BLOCK: dict[str, str] = {
     "employment_rate_pct": "labor",
     "infra_notice_count": "infra",
     "earthquake_risk_level": "hazard",
+    "population_poverty_pct": "people",
+    "local_employment_rate_pct": "local_labor",
+    "revenue_php": "finance",
+    "expenses_php": "finance",
+    "assets_php": "finance",
+    "liabilities_php": "finance",
 }
 
 
@@ -87,6 +91,10 @@ def _extract_metric(profile: dict, metric: str) -> object:
     if metric == "population_year":
         return demographics.get("population_year")
     if metric == "poverty_incidence_pct":
+        if demographics.get("poverty_psgc_code") and demographics["poverty_psgc_code"] != (
+            profile.get("resolved") or {}
+        ).get("psgc_10digit_code"):
+            return None
         return demographics.get("poverty_incidence_pct")
     if metric == "poverty_year":
         return demographics.get("poverty_reference_year")
@@ -98,7 +106,7 @@ def _extract_metric(profile: dict, metric: str) -> object:
         return correlations.get("infra_notice_count")
     if metric == "earthquake_risk_level":
         return hazard.get("earthquake_risk_level")
-    return None
+    return profile.get("observations", {}).get(metric, {}).get("value")
 
 
 def _label(value: object) -> str:
@@ -122,6 +130,8 @@ def _census_matches(row: dict, obs: dict) -> bool:
         return False
     # A legacy nine-digit PSGC can resolve to a ten-digit census code.
     code, row_code = obs["observation_psgc_code"], row["psgc_code"]
+    if obs.get("row_psgc_10digit_code") and code not in {obs["row_psgc_10digit_code"], row_code}:
+        return False
     if code is not None:
         if not isinstance(code, str) or not code.isdigit() or not isinstance(row_code, str):
             return False
@@ -156,6 +166,12 @@ def _demographic_receipt(metric: str, rows: list[dict], profiles: list) -> list[
             "block_status": status,
             "missing": row[metric] is None,
         }
+        if not failed:
+            canonical = (profile.get("resolved") or {}).get("psgc_10digit_code")
+            if canonical:
+                obs["row_psgc_10digit_code"] = canonical
+                if not population:
+                    obs["observation_psgc_code"] = data.get("poverty_psgc_code")
         observations.append(obs)
         if population:
             obs.update(
@@ -192,6 +208,9 @@ def _demographic_issues(metric: str, rows: list[dict], observations: list[dict])
                     issues.append("census date disagrees with the reported year")
             except (ValueError, TypeError):
                 issues.append("census reference date is unknown")
+        elif obs.get("row_psgc_10digit_code"):
+            if obs.get("observation_psgc_code") != obs["row_psgc_10digit_code"]:
+                issues.append("the observed place differs from the requested PSGC")
         elif row["level"] not in ("province", "region") or (
             _label(obs["observation_geography"]) != _label(row["resolved_name"])
         ):
@@ -257,15 +276,15 @@ def _validate_request(locations: object, metrics: object, format: object) -> str
     if metrics is not None:
         if not isinstance(metrics, list) or not metrics:
             return "metrics must be a non-empty list when given"
-        if len(metrics) > len(COMPARE_METRICS):
-            return f"metrics must have at most {len(COMPARE_METRICS)} entries, got {len(metrics)}"
-        bad = [m for m in metrics if m not in COMPARE_METRICS]
+        if len(metrics) > len(_METRIC_BLOCK):
+            return f"metrics must have at most {len(_METRIC_BLOCK)} entries, got {len(metrics)}"
+        bad = [m for m in metrics if not isinstance(m, str) or m not in _METRIC_BLOCK]
         if bad:
-            return f"unknown metric(s) {bad}; pick from {list(COMPARE_METRICS)}"
+            return f"unknown metric(s) {bad}; pick from {list(_METRIC_BLOCK)}"
         if len(set(metrics)) != len(metrics):
             return "metrics must not repeat an entry"
-    if format not in ("json", "csv"):
-        return f"format must be 'json' or 'csv', got {format!r}"
+    if format not in ("json", "csv", "csv_long"):
+        return f"format must be 'json', 'csv' or 'csv_long', got {format!r}"
     return None
 
 
@@ -299,6 +318,107 @@ def _rows_to_csv(rows: list[dict], metrics: list[str]) -> str:
     return buf.getvalue()
 
 
+def _evidence(rows, profiles, metrics, receipt):
+    """Keep a row for each requested measurement even when the provider failed."""
+    evidence = []
+    checks = {}
+    for metric in metrics:
+        series = []
+        block = _METRIC_BLOCK[metric]
+        base = {"population_year": "population", "poverty_year": "poverty_incidence_pct"}.get(
+            metric, metric
+        )
+        issues = []
+        for row, result in zip(rows, profiles):
+            profile = result if isinstance(result, dict) else {}
+            obs = profile.get("observations", {}).get(base, {})
+            entry = {
+                "location": row["location"],
+                "resolved_name": row["resolved_name"],
+                "row_psgc_code": row["psgc_code"],
+                "level": row["level"],
+                "requested_psgc": profile.get("resolved", {}).get("psgc_10digit_code"),
+                "psgc_edition": profile.get("resolved", {}).get("psgc_edition"),
+                "metric": metric,
+                "value": row[metric],
+                "block_status": profile.get("blocks", {}).get(block, "unavailable"),
+            }
+            for field in (
+                "geography",
+                "psgc_code",
+                "reference_period",
+                "reference_date",
+                "unit",
+                "denominator",
+                "method",
+                "release",
+                "revenue_includes_transfers",
+                "lower",
+                "upper",
+                "interval_level_pct",
+                "cv_pct",
+                "qualifier",
+                "source",
+                "source_table",
+                "source_page",
+                "source_url",
+                "data_retrieved_at",
+            ):
+                entry[field] = obs.get(field)
+            if base != metric:
+                entry["unit"] = "year"
+            series.append(entry)
+        if len({r["level"] for r in rows}) != 1 or not all(r["resolved_name"] for r in rows):
+            issues.append(f"{metric} requires resolved places at the same administrative level.")
+        elif metric in _VINTAGE_METRICS:
+            issues.extend(_demographic_issues(metric, rows, receipt[metric]))
+        elif base != metric:
+            issues.append("Year columns provide reference metadata.")
+        elif block in ("infra", "hazard", "labor"):
+            issues.append(f"{metric} cannot support a local ranking.")
+        elif block == "inflation":
+            obs = receipt[metric]
+            if (
+                any(r["level"] != "region" for r in rows)
+                or len({r["reference_period"] for r in obs}) != 1
+                or len({r["observation_geography"] for r in obs}) != len(rows)
+                or any(
+                    r["missing"]
+                    or not r["reference_period"]
+                    or not r["observation_geography"]
+                    or r["block_status"] != "success"
+                    for r in obs
+                )
+            ):
+                issues.append("Regional CPI requires distinct regions and a common month.")
+        else:
+            if any(
+                r["value"] is None
+                or r["block_status"] != "success"
+                or not r["requested_psgc"]
+                or r["psgc_code"] != r["requested_psgc"]
+                for r in series
+            ):
+                issues.append(f"{metric} requires an exact observation for each place.")
+            if len({r["psgc_code"] for r in series}) != len(rows):
+                issues.append(f"{metric} requires distinct observed places.")
+            fields = ["reference_period", "unit", "method"]
+            if block == "finance":
+                if metric == "revenue_php":
+                    fields.append("revenue_includes_transfers")
+            else:
+                fields.append("denominator")
+            for field in fields:
+                values = {r[field] for r in series}
+                if None in values or len(values) != 1:
+                    issues.append(f"{metric} has different or unknown {field}.")
+        checks[metric] = {"comparable": not issues, "reasons": issues}
+        for entry in series:
+            entry.update(comparable=not issues, reason=" ".join(issues))
+        evidence.extend(series)
+    return evidence, checks
+
+
 @mcp.tool(
     title="Compare civic indicators across places",
     tags={"civic", "composite", "philippines", "compare"},
@@ -320,10 +440,10 @@ async def compare_areas(
     Calls get_area_profile for each place and builds one row per place, so an
     agent does not have to call the profile tool once per place and merge the
     results itself. locations needs 2 to 5 entries. metrics, when given, must
-    come from a fixed allowlist of eight names, and it defaults to all eight.
+    come from the choices below. The default keeps the eight original columns.
     population_year and poverty_year alone are reference metadata. A year
     does not establish that a city statistic exists or is comparable.
-    format is "json" or "csv". "csv" adds a CSV string under `export`.
+    Use csv for wide rows or csv_long for one sourced observation per row.
     Examples:
 
       compare_areas(["Cebu City", "Davao City"])
@@ -343,7 +463,9 @@ async def compare_areas(
                  poverty_incidence_pct, poverty_year, headline_inflation_pct,
                  employment_rate_pct, infra_notice_count,
                  earthquake_risk_level. Defaults to all eight.
-        format: "json" (default) or "csv".
+                 Additional choices include population_poverty_pct, local_employment_rate_pct,
+                 revenue_php, expenses_php, assets_php and liabilities_php.
+        format: "json" (default), "csv" or "csv_long" with sources and comparability.
 
     Returns: rows (one per place, with resolved_name, psgc_code, level, and
     one column per metric), comparison_receipt (population, poverty and economic
@@ -368,9 +490,13 @@ async def compare_areas(
 
     effective_metrics = list(metrics) if metrics is not None else list(COMPARE_METRICS)
 
-    gathered = await asyncio.gather(
-        *(get_area_profile(loc) for loc in locations), return_exceptions=True
+    sections = sorted({_METRIC_BLOCK[m] for m in effective_metrics})
+    distinct = dict.fromkeys(locations)
+    results = await asyncio.gather(
+        *(get_area_profile(loc, sections=sections) for loc in distinct), return_exceptions=True
     )
+    lookup = dict(zip(distinct, results))
+    gathered = [lookup[loc] for loc in locations]
 
     rows: list[dict] = []
     blocks: dict[str, object] = {}
@@ -414,7 +540,7 @@ async def compare_areas(
             # A resolve block that reports "success" still searched and
             # found no match; that is the caller's place name, not an
             # outage. Any other resolve status is a real upstream failure.
-            if result_blocks.get("resolve") != DATA_STATUS_SUCCESS:
+            if result_blocks.get("resolve") in {DATA_STATUS_UNAVAILABLE, DATA_STATUS_INDETERMINATE}:
                 unresolved_failed += 1
 
     comparable = True
@@ -501,7 +627,12 @@ async def compare_areas(
     all_unresolved_are_clean = not had_exception and unresolved_failed == 0 and not degraded_blocks
 
     if resolved_count == len(locations) and not degraded_blocks:
-        data_status = DATA_STATUS_SUCCESS
+        all_empty = all(
+            row[m] is None and not (profile.get("observations") or {}).get(m, {}).get("qualifier")
+            for row, profile in zip(rows, gathered)
+            for m in effective_metrics
+        )
+        data_status = "empty" if all_empty else DATA_STATUS_SUCCESS
         validation_error = False
         upstream_error = False
     elif resolved_count == 0 and all_unresolved_are_clean:
@@ -517,7 +648,20 @@ async def compare_areas(
         validation_error = False
         upstream_error = not all_unresolved_are_clean
 
+    evidence, checks = _evidence(rows, gathered, effective_metrics, receipt)
+    for obs in evidence:
+        if "(w/o " in str(obs.get("geography")):
+            caveats.append(f"{obs['metric']} covers {obs['geography']} as defined by PSA.")
+    for metric, check in checks.items():
+        if not check["comparable"] and metric not in ("population_year", "poverty_year"):
+            comparable = False
+            for issue in check["reasons"]:
+                if issue not in caveats:
+                    caveats.append(issue)
     out = {
+        "resolutions": [r.get("resolved", {}) if isinstance(r, dict) else {} for r in gathered],
+        "observation_rows": evidence,
+        "comparability": checks,
         "rows": rows,
         "comparison_receipt": receipt,
         "metrics": effective_metrics,
@@ -533,6 +677,13 @@ async def compare_areas(
         "disclaimer": PROFILE_DISCLAIMER,
         "data_retrieved_at": _now().isoformat(),
     }
+    if format == "csv_long":
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=list(evidence[0]))
+        writer.writeheader()
+        for obs in evidence:
+            writer.writerow({k: _csv_safe_cell(v) for k, v in obs.items()})
+        out["export"] = buf.getvalue()
     if format == "csv":
         out["export"] = _rows_to_csv(rows, effective_metrics)
     return out

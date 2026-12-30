@@ -22,7 +22,6 @@ from ph_civic_data_mcp.sources import phivolcs as phivolcs_module
 from ph_civic_data_mcp.sources import psgc as psgc_module
 from ph_civic_data_mcp.utils.cache import CACHES
 
-
 # ---------------------------------------------------------------------------
 # Failure envelopes + no negative caching
 # ---------------------------------------------------------------------------
@@ -90,7 +89,9 @@ async def test_typhoon_outage_returns_envelope(monkeypatch):
     result = await pagasa_module.get_active_typhoons()
     assert isinstance(result, dict)
     assert result["upstream_error"] is True
-    assert any("not an absence of active typhoons" in c for c in result["caveats"])
+    assert result["data_status"] == "unavailable"
+    assert result["results"] == []
+    assert any("ReadTimeout" in c for c in result["caveats"])
     assert len(CACHES["pagasa_typhoons"]) == 0
 
 
@@ -98,76 +99,16 @@ async def test_typhoon_outage_returns_envelope(monkeypatch):
 # PSGC aliases, alternatives, pagination, outage semantics
 # ---------------------------------------------------------------------------
 
-PSGC_REGIONS = [
-    {"code": "130000000", "name": "National Capital Region", "regionName": "NCR"},
-]
-PSGC_CITIES = [
-    {
-        "code": "137404000",
-        "name": "Quezon City",
-        "regionCode": "130000000",
-        "provinceCode": "",
-        "type": "City",
-    },
-    {
-        "code": "133900000",
-        "name": "City of San Juan",
-        "regionCode": "130000000",
-        "provinceCode": "",
-        "type": "City",
-        "regionName": "NCR",
-    },
-    {
-        "code": "041000000",
-        "name": "San Juan",
-        "regionCode": "040000000",
-        "provinceCode": "041000000",
-        "type": "Municipality",
-        "regionName": "Region IV-A",
-    },
-    {
-        "code": "012900000",
-        "name": "San Juan",
-        "regionCode": "010000000",
-        "provinceCode": "012900000",
-        "type": "Municipality",
-        "regionName": "Region I",
-    },
-]
-
-
-def _psgc_handler(request: httpx.Request) -> httpx.Response:
-    path = request.url.path
-    if path.endswith("/regions/"):
-        return httpx.Response(200, json=PSGC_REGIONS)
-    if path.endswith("/provinces/"):
-        return httpx.Response(200, json=[])
-    if path.endswith("/cities-municipalities/"):
-        return httpx.Response(200, json=PSGC_CITIES)
-    if path.endswith("/barangays/"):
-        return httpx.Response(200, json=[])
-    return httpx.Response(404, json={"detail": f"unmocked: {path}"})
-
-
-@pytest.fixture()
-def _psgc_mock(monkeypatch):
-    transport = httpx.MockTransport(_psgc_handler)
-    client = httpx.AsyncClient(transport=transport, base_url="https://psgc.gitlab.io")
-    monkeypatch.setattr("ph_civic_data_mcp.sources.psgc.CLIENT", client)
-    for cache_name in ("psgc_browse", "psgc_resolve"):
-        CACHES[cache_name].clear()
-    yield
-
 
 @pytest.mark.asyncio
-async def test_alias_qc_resolves_to_quezon_city(_psgc_mock):
+async def test_alias_qc_resolves_to_quezon_city():
     result = await psgc_module.resolve_ph_location("QC")
     assert result["matched"] is True
     assert result["name"] == "Quezon City"
 
 
 @pytest.mark.asyncio
-async def test_x_city_resolves_to_city_of_x_form(_psgc_mock):
+async def test_x_city_resolves_to_city_of_x_form():
     # PSGC names it "City of San Juan"; people write "San Juan City".
     # Before v0.5.0 this scored unrelated cities highest (live: "Manila
     # City" -> Danao City).
@@ -178,33 +119,28 @@ async def test_x_city_resolves_to_city_of_x_form(_psgc_mock):
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_name_returns_alternatives(_psgc_mock):
+async def test_ambiguous_name_returns_alternatives():
     result = await psgc_module.resolve_ph_location("San Juan")
-    assert result["matched"] is True
-    alts = result["alternatives"]
-    assert alts, "exact-match ties must surface runner-up candidates"
-    assert all(a["psgc_code"] != result["psgc_code"] for a in alts)
+    assert result["matched"] is False
+    assert result["ambiguous"] is True
+    assert len({alt["psgc_code"] for alt in result["alternatives"]}) >= 2
 
 
 @pytest.mark.asyncio
-async def test_psgc_outage_not_cached_as_no_match(monkeypatch):
-    async def _boom(*args, **kwargs):
-        raise httpx.ConnectError("psgc down")
-
-    monkeypatch.setattr(psgc_module, "fetch_with_retry", _boom)
-    for cache_name in ("psgc_browse", "psgc_resolve"):
-        CACHES[cache_name].clear()
+async def test_psgc_unreadable_index_reports_unavailable(monkeypatch, tmp_path):
+    monkeypatch.setattr(psgc_module, "_SNAPSHOT", tmp_path / "missing.gz")
+    psgc_module._load_index.cache_clear()
 
     result = await psgc_module.resolve_ph_location("Cebu City")
+
     assert result["matched"] is False
+    assert result["data_status"] == "unavailable"
     assert result["upstream_error"] is True
-    # Neither the resolve nor the level lists may cache the outage.
-    assert len(CACHES["psgc_resolve"]) == 0
-    assert len(CACHES["psgc_browse"]) == 0
+    assert psgc_module._load_index.cache_info().currsize == 0
 
 
 @pytest.mark.asyncio
-async def test_list_admin_units_offset_pagination(_psgc_mock):
+async def test_list_admin_units_offset_pagination():
     page1 = await psgc_module.list_admin_units(level="city-municipality", limit=2)
     page2 = await psgc_module.list_admin_units(level="city-municipality", limit=2, offset=2)
     assert isinstance(page1, list) and isinstance(page2, list)
@@ -259,6 +195,15 @@ def _cross_mocks(monkeypatch):
             },
         ]
 
+    async def _resolve(name):
+        return {"matched": True, "psgc_code": "1380600000", "name": name, "level": "city"}
+
+    async def _hierarchy(code):
+        return {"chain": []}
+
+    monkeypatch.setattr(cs, "resolve_ph_location", _resolve)
+    monkeypatch.setattr(cs, "get_location_hierarchy", _hierarchy)
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", _quakes)
     monkeypatch.setattr(cs, "get_latest_earthquakes", _quakes)
     monkeypatch.setattr(cs, "get_active_typhoons", _typhoons)
     monkeypatch.setattr(cs, "get_weather_alerts", _alerts)
@@ -275,17 +220,13 @@ async def test_assess_area_risk_includes_elevated_volcanoes(_cross_mocks):
 
 
 @pytest.mark.asyncio
-async def test_assess_area_risk_unwraps_failure_envelopes(monkeypatch, _cross_mocks):
-    async def _envelope(**_):
-        return {
-            "results": [],
-            "upstream_error": True,
-            "caveats": ["PHIVOLCS earthquake list unavailable (ConnectError: x)."],
-        }
+async def test_assess_area_risk_preserves_siblings_of_a_failed_feed(monkeypatch, _cross_mocks):
+    async def _broken_quake_feed():
+        raise RuntimeError("upstream failure")
 
-    monkeypatch.setattr(cs, "get_latest_earthquakes", _envelope)
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", _broken_quake_feed)
     result = await cs.assess_area_risk("Manila")
-    assert result["recent_earthquakes_30d"] == 0
+    assert result["recent_earthquakes_30d"] is None
     assert any("PHIVOLCS earthquake query failed" in c for c in result["caveats"])
 
 

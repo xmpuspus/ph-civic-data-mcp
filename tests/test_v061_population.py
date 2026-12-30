@@ -619,51 +619,31 @@ async def test_psgc_lookup_outage_still_returns_the_figure_with_a_caveat(monkeyp
 
 
 # ---------------------------------------------------------------------------
-# lookup_psgc_code: a 429 or 403 is an outage, never "the code is unknown"
+# lookup_psgc_code uses the packaged PSA classification
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_lookup_psgc_code_raises_on_rate_limiting_not_unknown(monkeypatch):
-    """Codex cross-model finding: only >=500 raised, so a 429 read as a miss."""
+async def test_lookup_psgc_code_raises_if_snapshot_is_unavailable(monkeypatch, tmp_path):
     from ph_civic_data_mcp.sources import psgc as psgc_module
 
-    async def _rate_limited(client, method, url, **kwargs):
-        return httpx.Response(429, text="slow down", request=httpx.Request(method, url))
+    monkeypatch.setattr(psgc_module, "_SNAPSHOT", tmp_path / "missing.gz")
+    psgc_module._load_index.cache_clear()
 
-    monkeypatch.setattr(psgc_module, "fetch_with_retry", _rate_limited)
-
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(psgc_module.PSGCFetchError):
         await psgc_module.lookup_psgc_code("083747000")
 
 
 @pytest.mark.asyncio
-async def test_lookup_psgc_code_treats_404_as_try_the_next_level(monkeypatch):
+async def test_lookup_psgc_code_preserves_the_census_join_for_tacloban():
     from ph_civic_data_mcp.sources import psgc as psgc_module
-
-    calls: list[str] = []
-
-    async def _fake(client, method, url, **kwargs):
-        calls.append(url)
-        if url.endswith("/cities-municipalities/083747000/"):
-            return httpx.Response(
-                200,
-                json={
-                    "code": "083747000",
-                    "name": "City of Tacloban",
-                    "psgc10DigitCode": "0831600000",
-                },
-                request=httpx.Request(method, url),
-            )
-        return httpx.Response(404, request=httpx.Request(method, url))
-
-    monkeypatch.setattr(psgc_module, "fetch_with_retry", _fake)
 
     record = await psgc_module.lookup_psgc_code("083747000")
 
     assert record is not None
     assert record["psgc_10digit_code"] == "0831600000"
-    assert len(calls) == 3  # regions, provinces, then cities-municipalities
+    assert record["psgc_edition"] == "2026-Q3"
+    assert await psgc_module.lookup_psgc_code("999999999") is None
 
 
 @pytest.mark.asyncio
@@ -845,7 +825,8 @@ async def test_area_profile_marks_every_block_when_all_succeed(_profile_mocks, m
     assert profile["demographics"]["population_year"] == 2024
     assert profile["blocks"]["population"] == "success"
     assert profile["upstream_error"] is False
-    assert profile["caveats"] == []
+    assert profile["caveats"] == [profile["correlations"]["infra_coverage_caveat"]]
+    assert profile["correlations"]["infra_notices_per_100k_population"] is None
 
 
 @pytest.mark.asyncio

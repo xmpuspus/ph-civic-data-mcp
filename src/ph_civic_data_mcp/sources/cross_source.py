@@ -7,8 +7,6 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from dateutil import parser as date_parser
-
 from ph_civic_data_mcp._mcp import mcp
 from ph_civic_data_mcp.sources.infra import (
     INFRA_DISCLAIMER,
@@ -16,13 +14,28 @@ from ph_civic_data_mcp.sources.infra import (
     search_infra_projects,
 )
 from ph_civic_data_mcp.sources.pagasa import get_active_typhoons, get_weather_alerts
-from ph_civic_data_mcp.sources.phivolcs import get_latest_earthquakes, get_volcano_status
+from ph_civic_data_mcp.sources.pagasa_warnings import parse_timestamp
+from ph_civic_data_mcp.sources.phivolcs import (
+    PHIVOLCS_EQ_LIST_URL,
+    _fetch_earthquake_list,
+    get_latest_earthquakes,
+    get_volcano_status,
+    parse_phivolcs_time,
+)
+from ph_civic_data_mcp.sources.psgc import (
+    get_location_hierarchy,
+    resolve_ph_location,
+    unique_area_label,
+)
 from ph_civic_data_mcp.utils.envelope import (
+    DATA_STATUS_EMPTY,
     DATA_STATUS_INDETERMINATE,
     DATA_STATUS_SUCCESS,
     DATA_STATUS_UNAVAILABLE,
+    failure_result,
     is_failure,
 )
+from ph_civic_data_mcp.utils.geo import city_reference, haversine_km
 
 
 def _now() -> datetime:
@@ -30,19 +43,7 @@ def _now() -> datetime:
 
 
 def _parse_dt(raw: object) -> datetime | None:
-    """Parse an upstream datetime string defensively; None on any failure."""
-    if isinstance(raw, datetime):
-        dt = raw
-    elif isinstance(raw, str):
-        try:
-            dt = date_parser.parse(raw)
-        except (ValueError, OverflowError, TypeError):
-            return None
-    else:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt
+    return parse_phivolcs_time(raw) if isinstance(raw, (str, datetime)) else None
 
 
 def _child_failed(result: object) -> bool:
@@ -73,6 +74,10 @@ def _unwrap_list(result: object, caveats: list[str], label: str) -> list:
     if isinstance(result, dict):
         upstream_caveats = result.get("caveats") or []
         caveats.append(f"{label} failed: {'; '.join(upstream_caveats) or 'upstream error'}")
+        if result.get("data_status") == DATA_STATUS_INDETERMINATE:
+            partial = result.get("results")
+            if isinstance(partial, list):
+                return partial
         return []
     if isinstance(result, list):
         return result
@@ -189,179 +194,404 @@ def _proper_noun_tokens(text: str) -> list[str]:
     return out
 
 
-def _risk_from_activity(count: int, max_magnitude: float) -> str:
-    if max_magnitude >= 6.0 or count >= 50:
-        return "Very High"
-    if max_magnitude >= 5.0 or count >= 20:
-        return "High"
-    if max_magnitude >= 4.0 or count >= 8:
-        return "Moderate"
-    return "Low"
+SOURCE = "PHIVOLCS + PAGASA"
+SOURCES = "https://earthquake.phivolcs.dost.gov.ph/, https://bagong.pagasa.dost.gov.ph/"
+HAZARD_MAP = "https://hazardhunter.georisk.gov.ph/index.php/map"
+VOLCANO_SCOPE = "national (PHIVOLCS volcano bulletins)"
+DEFAULT_RADIUS_KM = 100.0
+MAX_LOCAL_RADIUS_KM = 500.0
+# The listing has no publication watermark. Use a recent event as the
+# conservative check that the feed reached the end of the requested window.
+MAX_EARTHQUAKE_FEED_EVENT_AGE = timedelta(days=1)
+
+
+async def _earthquake_activity(
+    lat: float, lon: float, radius: float, as_of: datetime
+) -> tuple[dict | None, str, list[str]]:
+    rows = await _fetch_earthquake_list()
+    cutoff = as_of - timedelta(days=30)
+    dated = [(row, _parse_dt(row.get("datetime_pst"))) for row in rows]
+    times = [occurred for _, occurred in dated if occurred is not None and occurred <= as_of]
+    if not times:
+        return None, DATA_STATUS_INDETERMINATE, ["PHIVOLCS returned no usable event dates."]
+
+    incomplete = any(row.get("feed_rows_incomplete") for row in rows) or len(times) != len(rows)
+    start, last_event = min(times), max(times)
+    stale = as_of - last_event > MAX_EARTHQUAKE_FEED_EVENT_AGE
+    full_window = start <= cutoff and not incomplete and not stale
+    matching: list[dict] = []
+    seen: set[tuple] = set()
+    for row, occurred in dated:
+        if occurred is None or not cutoff <= occurred <= as_of:
+            continue
+        if row["magnitude"] < 1.0:
+            continue
+        key = (occurred, row["latitude"], row["longitude"], row["magnitude"])
+        if key in seen:
+            continue
+        seen.add(key)
+        distance = haversine_km(lat, lon, row["latitude"], row["longitude"])
+        if distance <= radius:
+            matching.append(
+                {
+                    "datetime_pst": occurred.isoformat(),
+                    "distance_km": round(distance, 2),
+                    "magnitude": row["magnitude"],
+                    "location": row["location"],
+                    "bulletin_url": row["bulletin_url"],
+                }
+            )
+
+    matching.sort(key=lambda row: row["datetime_pst"], reverse=True)
+    retrieved = next(
+        (row.get("data_retrieved_at") for row in rows if row.get("data_retrieved_at")), None
+    )
+    result = {
+        "source": "PHIVOLCS",
+        "source_url": PHIVOLCS_EQ_LIST_URL,
+        "data_retrieved_at": retrieved.isoformat() if isinstance(retrieved, datetime) else None,
+        "center_lat": lat,
+        "center_lon": lon,
+        "radius_km": radius,
+        "minimum_magnitude": 1.0,
+        "requested_start": cutoff.isoformat(),
+        "requested_end": as_of.isoformat(),
+        "earliest_event_in_feed": start.isoformat(),
+        "latest_event_in_feed": last_event.isoformat(),
+        "has_full_30_day_window": full_window,
+        "observed_event_count": len(matching),
+        "observed_max_magnitude": max((row["magnitude"] for row in matching), default=None),
+        "event_sample": matching[:20],
+    }
+    if not full_window:
+        caveats = []
+        if incomplete:
+            caveats.append("Some PHIVOLCS event rows could not be used.")
+        if start > cutoff:
+            caveats.append("The PHIVOLCS event list starts within the requested 30 days.")
+        if stale:
+            caveats.append("The newest PHIVOLCS event is more than one day old.")
+        return result, DATA_STATUS_INDETERMINATE, caveats
+    return result, DATA_STATUS_SUCCESS, []
+
+
+def _warning_keys(value: str) -> set[str]:
+    normalized = " ".join(re.findall(r"[^\W_]+", value.casefold()))
+    keys = {normalized}
+    region = re.fullmatch(
+        r"((?:region [ivx-]+[ab]?|national capital region|cordillera administrative region|negros island region|bangsamoro autonomous region in muslim mindanao)) \(([^)]+)\)",
+        value.strip().casefold(),
+    )
+    if region:
+        for label in region.groups():
+            keys.update(_warning_keys(label))
+    if normalized.startswith("city of "):
+        keys.add(normalized.removeprefix("city of ") + " city")
+    elif normalized.endswith(" city"):
+        keys.add("city of " + normalized.removesuffix(" city"))
+    if normalized in {"ncr", "metro manila", "national capital region"}:
+        keys.update({"ncr", "metro manila", "national capital region"})
+    return keys
+
+
+def _scope_alerts(alerts: list, places: list[dict], now: datetime) -> list[dict]:
+    """Match named whole areas or PSGC geocodes. Keep free-text fragments out."""
+    target_keys = set()
+    region_keys = set()
+    for place in places:
+        level = place.get("level")
+        name = place.get("name") or ""
+        if level == "region":
+            region_keys.update(_warning_keys(name))
+        elif level in {"province", "city", "municipality", "barangay"} and unique_area_label(
+            name, level
+        ):
+            target_keys.update(_warning_keys(name))
+    target_keys.discard("")
+    region_keys.discard("")
+
+    def area_matches(label):
+        keys = _warning_keys(label)
+        if keys == {"caraga"}:
+            return False
+        if any(k.startswith("region ") for k in keys):
+            return bool(keys & region_keys)
+        return bool(keys & (target_keys | region_keys))
+
+    target_codes = {
+        str(place[k])
+        for place in places
+        for k in ("psgc_code", "psgc_10digit_code")
+        if place.get(k)
+    }
+
+    def affected_area_matches(area):
+        codes = area.get("psgc_codes") or []
+        if codes:
+            return bool(target_codes.intersection(codes))
+        description = area.get("area_description")
+        return isinstance(description, str) and area_matches(description)
+
+    matched = []
+    for alert in alerts:
+        issued = parse_timestamp(alert.get("issued_at"))
+        effective = parse_timestamp(alert.get("effective_at")) or issued
+        expires = parse_timestamp(alert.get("expires_at"))
+        if (
+            not issued
+            or not effective
+            or not expires
+            or not max(issued, effective) <= now < expires
+        ):
+            continue
+        area_codes = set(alert.get("psgc_codes") or [])
+        if isinstance(alert.get("affected_areas"), list):
+            applies = any(affected_area_matches(area) for area in alert["affected_areas"])
+        elif area_codes:
+            applies = bool(area_codes & target_codes)
+        else:
+            applies = any(area_matches(area) for area in alert.get("areas") or [])
+        if applies:
+            matched.append(alert)
+    return matched
+
+
+def _bulletin_warnings(typhoons: list) -> list[dict]:
+    warnings = []
+    for cyclone in typhoons:
+        for area, signal in (cyclone.get("signal_numbers") or {}).items():
+            if isinstance(signal, int) and 1 <= signal <= 5:
+                warnings.append(
+                    {
+                        "event": "Tropical Cyclone Wind Signal",
+                        "storm": cyclone.get("local_name"),
+                        "signal_number": signal,
+                        "areas": [area],
+                        "issued_at": cyclone.get("bulletin_datetime"),
+                        "expires_at": cyclone.get("valid_until"),
+                        "source": "PAGASA",
+                        "source_url": cyclone.get("bulletin_url"),
+                        "data_retrieved_at": cyclone.get("data_retrieved_at"),
+                    }
+                )
+    return warnings
+
+
+def _list_status(result: object) -> str:
+    if isinstance(result, list):
+        return DATA_STATUS_SUCCESS
+    if isinstance(result, dict) and result.get("data_status") == DATA_STATUS_INDETERMINATE:
+        return DATA_STATUS_INDETERMINATE
+    return DATA_STATUS_UNAVAILABLE
+
+
+def _hazard_fields(location: str) -> dict:
+    return {
+        "location": location,
+        "resolved": None,
+        "earthquake_risk_level": None,
+        "recent_earthquakes_30d": None,
+        "max_magnitude_30d": None,
+        "earthquake_activity": None,
+        "typhoon_signal_active": None,
+        "active_typhoon_name": None,
+        "active_alerts": [],
+        "local_wind_signals": [],
+        "volcano_alerts": [],
+        "volcano_alerts_scope": VOLCANO_SCOPE,
+        "blocks": {},
+        "site_hazard_assessment_url": HAZARD_MAP,
+        "note": (
+            "The earthquake section shows recorded events near a point. "
+            "Use HazardHunterPH for long-term site hazards and official agency bulletins "
+            "for current emergency information."
+        ),
+    }
 
 
 @mcp.tool(
-    title="Multi-hazard risk snapshot for a place",
+    title="Recorded hazards and official warnings near a place",
     tags={"composite", "hazard", "philippines", "risk"},
     annotations={
-        "title": "Multi-hazard risk snapshot for a place",
+        "title": "Recorded hazards and official warnings near a place",
         "readOnlyHint": True,
         "idempotentHint": True,
         "openWorldHint": True,
         "destructiveHint": False,
     },
 )
-async def assess_area_risk(location: str) -> dict:
-    """Multi-hazard risk assessment combining PHIVOLCS + PAGASA.
+async def assess_area_risk(
+    location: str,
+    radius_km: float = DEFAULT_RADIUS_KM,
+    center_lat: float | None = None,
+    center_lon: float | None = None,
+) -> dict:
+    """Report recorded events and time-scoped official warnings for a resolved place.
 
-    Makes parallel upstream calls to PHIVOLCS (earthquakes, volcano alert
-    levels) and PAGASA (active typhoons, weather alerts). Expect 3-6 second
-    response time. earthquake_risk_level is a heuristic reading of recent
-    seismic activity, never an official PHIVOLCS hazard assessment.
-    Examples:
-
-      assess_area_risk("Manila")
-      assess_area_risk("Batangas")
-
-    On failure: this tool never raises. A failed PHIVOLCS or PAGASA sub-call
-    shows up as a caveats entry naming the source, and the other sources
-    still report. data_status is "success" when every sub-call succeeded,
-    "indeterminate" when some failed, and "unavailable" when all failed;
-    upstream_error is true for the last two.
-
-    Args:
-        location: Municipality, city, or province name.
-
-    Returns:
-        earthquake_risk_level derived from recent 30-day seismic activity
-        (not an official PHIVOLCS assessment), or None if the earthquake or
-        volcano sub-call failed, since "Low" would then be an unsupported
-        claim. Also typhoon signal status, active alerts, elevated volcano
-        alerts (national scope), a blocks dict naming each sub-call as
-        "success" or "unavailable", top-level data_status and
-        upstream_error, and caveats describing any failed sub-calls.
+    Give a qualified place name or PSGC code. Provide both center coordinates
+    to select a specific earthquake search point. Otherwise a known city point
+    or verified PSGC point supplies the center. Provinces and other places
+    without a known point still report the other sources. The default radius
+    is 100 km. Thirty-day totals require a feed reaching the start of the
+    window and containing an event from the last day. A null
+    local wind signal means the current local state could not be confirmed.
+    Volcano alerts retain national scope. Use the site-hazard map for exposure.
     """
-    retrieved_at = _now()
-    caveats: list[str] = []
+    as_of = _now()
+    fields = _hazard_fields(location)
+    fields["assessment_datetime"] = as_of.isoformat()
+    if (
+        (center_lat is None) != (center_lon is None)
+        or (center_lat is not None and not -90 <= center_lat <= 90)
+        or (center_lon is not None and not -180 <= center_lon <= 180)
+        or not 0 < radius_km <= MAX_LOCAL_RADIUS_KM
+    ):
+        return failure_result(
+            SOURCE,
+            SOURCES,
+            "Give both center coordinates in range and a radius greater than 0 and at most 500 km.",
+            validation_error=True,
+            **fields,
+        )
 
-    earthquakes_task = asyncio.create_task(
-        get_latest_earthquakes(min_magnitude=1.0, limit=100, region=location)
-    )
-    typhoons_task = asyncio.create_task(get_active_typhoons())
-    alerts_task = asyncio.create_task(get_weather_alerts(region=location))
-    volcano_task = asyncio.create_task(get_volcano_status())
+    try:
+        place = await resolve_ph_location(location)
+    except Exception as exc:
+        return failure_result(
+            SOURCE, SOURCES, f"PSGC lookup failed ({type(exc).__name__}).", **fields
+        )
+    fields["resolved"] = place
+    if not place.get("matched") or place.get("ambiguous"):
+        status = (
+            DATA_STATUS_UNAVAILABLE
+            if place.get("upstream_error")
+            else DATA_STATUS_INDETERMINATE
+            if place.get("ambiguous")
+            else DATA_STATUS_EMPTY
+        )
+        return failure_result(
+            SOURCE,
+            SOURCES,
+            place.get("caveats") or ["Choose a recognized, unambiguous PSGC area."],
+            data_status=status,
+            **fields,
+        )
 
-    results = await asyncio.gather(
-        earthquakes_task, typhoons_task, alerts_task, volcano_task, return_exceptions=True
-    )
-    earthquakes_result, typhoons_result, alerts_result, volcano_result = results
+    if center_lat is not None:
+        point = (center_lat, center_lon)
+        point_source = "caller coordinates"
+    elif place.get("lat") is not None and place.get("lng") is not None:
+        point = (place["lat"], place["lng"])
+        point_source = "PSGC-resolved point"
+    elif place.get("level") == "city":
+        point = city_reference(place)
+        point_source = "city reference point" if point else None
+    else:
+        point = None
+        point_source = None
 
-    earthquakes_failed = _child_failed(earthquakes_result)
-    typhoons_failed = _child_failed(typhoons_result)
-    alerts_failed = _child_failed(alerts_result)
-    volcano_failed = _child_failed(volcano_result)
-
-    earthquakes = _unwrap_list(earthquakes_result, caveats, "PHIVOLCS earthquake query")
-    typhoons = _unwrap_list(typhoons_result, caveats, "PAGASA typhoon query")
-    active_alerts = _unwrap_list(alerts_result, caveats, "PAGASA alerts query")
-    volcanoes = _unwrap_list(volcano_result, caveats, "PHIVOLCS volcano query")
-
-    # get_volcano_status returns a list on success, but one volcano entry can
-    # still carry upstream_error true when only its own bulletin fetch
-    # failed. _child_failed cannot see that, since the top-level call
-    # returned a list, not a failure envelope. Treat that entry as a
-    # degraded child and lift its caveat to the top level.
-    volcano_degraded = False
-    for v in volcanoes:
-        if isinstance(v, dict) and v.get("upstream_error"):
-            volcano_degraded = True
-            caveats.extend(str(c) for c in (v.get("caveats") or []))
-
-    blocks = {
-        "earthquakes": "unavailable" if earthquakes_failed else "success",
-        "typhoons": "unavailable" if typhoons_failed else "success",
-        "alerts": "unavailable" if alerts_failed else "success",
-        "volcanoes": "unavailable"
-        if volcano_failed
-        else ("indeterminate" if volcano_degraded else "success"),
+    jobs = {
+        "typhoons": get_active_typhoons(),
+        "alerts": get_weather_alerts(),
+        "volcanoes": get_volcano_status(),
+        "hierarchy": get_location_hierarchy(place.get("psgc_10digit_code") or place["psgc_code"]),
     }
-    failed_count = sum([earthquakes_failed, typhoons_failed, alerts_failed, volcano_failed])
-    if failed_count == 0 and not volcano_degraded:
-        data_status = DATA_STATUS_SUCCESS
-    elif failed_count == len(blocks):
-        data_status = DATA_STATUS_UNAVAILABLE
+    if point is not None:
+        jobs["earthquakes"] = _earthquake_activity(*point, radius_km, as_of)
+    results = dict(zip(jobs, await asyncio.gather(*jobs.values(), return_exceptions=True)))
+
+    caveats: list[str] = []
+    blocks: dict[str, str] = {}
+    fields["blocks"] = blocks
+    quake_result = results.get("earthquakes")
+    if quake_result is None:
+        blocks["earthquakes"] = DATA_STATUS_INDETERMINATE
+        caveats.append("Give exact center coordinates to search for earthquakes near this area.")
+    elif isinstance(quake_result, BaseException):
+        blocks["earthquakes"] = DATA_STATUS_UNAVAILABLE
+        detail = type(quake_result).__name__
+        caveats.append(f"PHIVOLCS earthquake query failed ({detail}).")
     else:
-        data_status = DATA_STATUS_INDETERMINATE
-    upstream_error = data_status in (DATA_STATUS_UNAVAILABLE, DATA_STATUS_INDETERMINATE)
+        activity, blocks["earthquakes"], detail = quake_result
+        caveats.extend(detail)
+        if activity is not None:
+            fields["earthquake_activity"] = {**activity, "center_source": point_source}
+            if activity["has_full_30_day_window"]:
+                fields["recent_earthquakes_30d"] = activity["observed_event_count"]
+                fields["max_magnitude_30d"] = activity["observed_max_magnitude"]
 
-    recent_earthquakes_30d = 0
-    max_magnitude_30d = 0.0
-    cutoff = retrieved_at - timedelta(days=30)
-    for quake in earthquakes:
-        dt = _parse_dt(quake.get("datetime_pst"))
-        if dt is None:
-            continue
-        if dt >= cutoff:
-            recent_earthquakes_30d += 1
-            max_magnitude_30d = max(max_magnitude_30d, quake.get("magnitude", 0.0))
-
-    typhoon_signal_active = False
-    active_typhoon_name: str | None = None
-    for t in typhoons:
-        if t.get("signal_numbers"):
-            typhoon_signal_active = True
-            active_typhoon_name = t.get("local_name")
-            break
-    if typhoons and not active_typhoon_name:
-        active_typhoon_name = typhoons[0].get("local_name")
-
-    # Volcanoes are monitored nationally; PHIVOLCS bulletins don't map to an
-    # arbitrary location string, so this block reports elevated alert levels
-    # countrywide rather than pretending to geo-filter them.
-    volcano_alerts = [
-        {
-            "name": v.get("name"),
-            "alert_level": v.get("alert_level"),
-            "status_description": v.get("status_description"),
-            "bulletin_url": v.get("bulletin_url"),
-        }
-        for v in volcanoes
-        if isinstance(v.get("alert_level"), int) and v["alert_level"] >= 1
-    ]
-
-    # "Low" is a claim about real seismic activity. When the earthquake or
-    # volcano data never arrived, there is nothing to base that claim on.
-    if earthquakes_failed or volcano_failed:
-        risk_level = None
+    places = [place]
+    hierarchy = results["hierarchy"]
+    if isinstance(hierarchy, dict) and not is_failure(hierarchy):
+        places.extend(hierarchy.get("chain") or [])
     else:
-        risk_level = _risk_from_activity(recent_earthquakes_30d, max_magnitude_30d)
+        caveats.append(
+            "PSGC hierarchy is unavailable. Warning matches use the resolved place only."
+        )
 
+    labels = {
+        "typhoons": "PAGASA typhoons",
+        "alerts": "PAGASA warnings",
+        "volcanoes": "PHIVOLCS volcanoes",
+    }
+    for key, label in labels.items():
+        blocks[key] = _list_status(results[key])
+        results[key] = _unwrap_list(results[key], caveats, label)
+
+    active_alerts = _scope_alerts(results["alerts"], places, as_of)
+    fields["active_alerts"] = active_alerts
+    wind_signals = _scope_alerts(_bulletin_warnings(results["typhoons"]), places, as_of)
+    for alert in active_alerts:
+        event = re.fullmatch(
+            r"(?:Tropical\s+Cyclone\s+Wind\s+Signal|TCWS)\s*(?:No\.?\s*)?([1-5])",
+            alert.get("event") or "",
+            re.I,
+        )
+        if event:
+            wind_signals.append({**alert, "signal_number": int(event[1]), "storm": None})
+    fields["local_wind_signals"] = wind_signals
+    if wind_signals:
+        fields["typhoon_signal_active"] = True
+        fields["active_typhoon_name"] = wind_signals[0]["storm"]
+    elif (
+        blocks["typhoons"] == blocks["alerts"] == DATA_STATUS_SUCCESS
+        and not results["typhoons"]
+        and not any(
+            re.search(
+                r"\b(?:tropical\s+cyclone\s+wind\s+signal|tcws)", alert.get("event") or "", re.I
+            )
+            for alert in results["alerts"]
+        )
+    ):
+        fields["typhoon_signal_active"] = False
+    elif blocks["typhoons"] == DATA_STATUS_SUCCESS:
+        caveats.append("The warning feeds could not confirm the local scope of wind signals.")
+
+    for volcano in results["volcanoes"]:
+        level = volcano.get("alert_level")
+        if volcano.get("upstream_error") or not isinstance(level, int):
+            blocks["volcanoes"] = DATA_STATUS_INDETERMINATE
+            caveats.extend(volcano.get("caveats") or ["A PHIVOLCS volcano alert level is unknown."])
+        elif level >= 1:
+            fields["volcano_alerts"].append(volcano)
+
+    if all(value == DATA_STATUS_SUCCESS for value in blocks.values()) and not caveats:
+        status = DATA_STATUS_SUCCESS
+    elif all(value == DATA_STATUS_UNAVAILABLE for value in blocks.values()):
+        status = DATA_STATUS_UNAVAILABLE
+    else:
+        status = DATA_STATUS_INDETERMINATE
+    if status != DATA_STATUS_SUCCESS:
+        return failure_result(SOURCE, SOURCES, caveats, data_status=status, **fields)
     return {
-        "location": location,
-        "earthquake_risk_level": risk_level,
-        "recent_earthquakes_30d": recent_earthquakes_30d,
-        "max_magnitude_30d": max_magnitude_30d,
-        "typhoon_signal_active": typhoon_signal_active,
-        "active_typhoon_name": active_typhoon_name,
-        "active_alerts": active_alerts,
-        "volcano_alerts": volcano_alerts,
-        "volcano_alerts_scope": "national — PHIVOLCS volcano bulletins are not geo-filtered",
-        "assessment_datetime": retrieved_at.isoformat(),
+        **fields,
+        "data_status": DATA_STATUS_SUCCESS,
+        "upstream_error": False,
+        "validation_error": False,
         "caveats": caveats,
-        "data_status": data_status,
-        "upstream_error": upstream_error,
-        "blocks": blocks,
-        "note": (
-            "earthquake_risk_level is derived from recent seismic activity, "
-            "not an official PHIVOLCS hazard assessment. For emergencies refer "
-            "to ndrrmc.gov.ph and official PHIVOLCS/PAGASA channels."
-        ),
-        "source": "PHIVOLCS + PAGASA",
-        "source_url": "https://earthquake.phivolcs.dost.gov.ph/, https://bagong.pagasa.dost.gov.ph/",
-        "license": "Public — PHIVOLCS and PAGASA bulletin pages",
-        "disclaimer": (
-            "Statistical indicators derived from public data. "
-            "Patterns may have legitimate explanations."
-        ),
+        "source": SOURCE,
+        "source_url": SOURCES,
+        "data_retrieved_at": as_of.isoformat(),
     }
 
 
@@ -459,7 +689,7 @@ async def flag_infra_anomalies(
     recent_quake_count_30d = 0
     for quake in earthquakes:
         dt = _parse_dt(quake.get("datetime_pst"))
-        if dt is None or dt < cutoff:
+        if dt is None or not cutoff <= dt <= retrieved_at:
             continue
         recent_quake_count_30d += 1
         loc = quake.get("location") or ""

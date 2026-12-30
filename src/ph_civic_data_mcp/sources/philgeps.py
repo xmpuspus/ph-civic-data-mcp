@@ -1,25 +1,18 @@
-"""PhilGEPS — government procurement notices.
-
-Landmine (from validation log):
-- 9: open.philgeps.gov.ph does not expose filterable API or bulk xlsx publicly.
-  The spec's xlsx streaming approach remains the target when/if files become
-  available; today we fall back to scraping the public Indexes listing
-  (latest ~100 bid notices) and filter in-memory. Keyword/agency/region
-  filters operate on that window. Documented clearly in tool docstrings.
-- 10: explicit cache key via cache_key()
-"""
+"""The latest open notices on the PhilGEPS public listing."""
 
 from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from datetime import date as date_cls, datetime, timezone
+from datetime import date as date_cls
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 from dateutil import parser as date_parser
 
-from ph_civic_data_mcp.models.procurement import ProcurementRecord
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.models.procurement import ProcurementRecord
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
 from ph_civic_data_mcp.utils.envelope import (
     DATA_STATUS_SUCCESS,
@@ -27,6 +20,7 @@ from ph_civic_data_mcp.utils.envelope import (
     failure_envelope,
     failure_result,
 )
+from ph_civic_data_mcp.utils.geo import REGION_ALIASES, normalize_region
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
 
 PHILGEPS_INDEX_URL = "https://www.philgeps.gov.ph/Indexes/index"
@@ -39,10 +33,44 @@ PHILGEPS_LICENSE = "Public — PhilGEPS open notice listing"
 # signal on the notices that carry it. Matches numbered regions (I to XIII,
 # with the IV-A / IV-B split) and the named regions (NCR, CAR, BARMM,
 # CARAGA, MIMAROPA, CALABARZON, SOCCSKSARGEN).
-_REGION_NUMERAL_RE = re.compile(r"\bREGION\s+([IVX]{1,4}(?:-[AB])?)\b", re.IGNORECASE)
+_REGION_NUMERAL_RE = re.compile(r"\bREGION\s+([IVX]{1,5}(?:-[AB])?)\b", re.IGNORECASE)
 _REGION_NAME_RE = re.compile(
-    r"\b(NCR|CAR|BARMM|CARAGA|MIMAROPA|CALABARZON|SOCCSKSARGEN)\b", re.IGNORECASE
+    r"\b(NCR|CAR|NIR|BARMM|CARAGA|MIMAROPA|CALABARZON|SOCCSKSARGEN)\b", re.IGNORECASE
 )
+
+
+def _matches_region(region: str, *fields: str) -> bool:
+    # The census index displays "Region VII (Central Visayas)". The portal
+    # may give either part. Never match Region VII inside Region VIII.
+    region = region.strip().casefold()
+    names = re.fullmatch(r"(.+?) \(([^)]+)\)", region)
+    aliases = names.groups() if names else (region,)
+    # Compare region identities, not a mixture of abbreviations and printed labels.
+    # A structured region outranks the office name. An agency numeral outranks free text.
+    wanted = normalize_region(aliases[0])
+    structured = fields[0].strip().casefold() if fields else ""
+    if structured in REGION_ALIASES:
+        return normalize_region(structured) == wanted
+    explicit = _REGION_NUMERAL_RE.search(structured or (fields[1] if len(fields) > 1 else ""))
+    if explicit:
+        return normalize_region("region " + explicit.group(1)) == wanted
+    aliases = tuple(set(aliases) | {k for k, value in REGION_ALIASES.items() if value == wanted})
+    if wanted == "Region XIII":
+        aliases = ("region xiii", "caraga")
+    if "caraga" in aliases and len(fields) > 1:
+        if fields[0].strip():
+            return fields[0].strip().casefold() == "caraga"
+        agency = fields[1].casefold()
+        if re.search(r"\b(?:regional office\s+caraga|caraga region)\b", agency) or re.fullmatch(
+            r"(?:dpwh|department of public works and highways)\s*[-–]\s*caraga", agency.strip()
+        ):
+            return True
+        aliases = ("region xiii",)
+    return any(
+        re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", field.casefold())
+        for alias in aliases
+        for field in fields
+    )
 
 
 def _infer_region(agency: str | None, region: str | None = None) -> str | None:
@@ -59,6 +87,8 @@ def _infer_region(agency: str | None, region: str | None = None) -> str | None:
     if numeral:
         return f"Region {numeral.group(1).upper()}"
     name = _REGION_NAME_RE.search(text)
+    if name and name.group(1).lower() == "caraga" and not _matches_region("caraga", "", text):
+        return None
     return name.group(1).upper() if name else None
 
 
@@ -73,6 +103,45 @@ def _parse_phil_date(text: str) -> date_cls | None:
         return date_parser.parse(text, fuzzy=True, dayfirst=True).date()
     except (ValueError, OverflowError):
         return None
+
+
+def _request_date(text: str) -> date_cls | None:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+        return None
+    try:
+        return date_cls.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _tender_url(ref: str, href: str) -> str | None:
+    if not re.fullmatch(r"[0-9]{1,16}", ref):
+        return None
+    try:
+        parsed = urlsplit(href)
+    except ValueError:
+        return None
+    path = f"/Indexes/viewLiveTenderDetails/{ref}"
+    if parsed.path.rstrip("/") != path:
+        return None
+    if parsed.netloc not in {"", "philgeps.gov.ph", "www.philgeps.gov.ph"}:
+        return None
+    if parsed.scheme not in {"", "https"}:
+        return None
+    return f"https://philgeps.gov.ph{path}"
+
+
+def _listing_coverage(records: list[ProcurementRecord]) -> dict:
+    times = [r.date_published for r in records if r.date_published is not None]
+    return {
+        "scope": "first page of the PhilGEPS open-opportunities listing",
+        "notices_examined": len(records),
+        "first_publication_date": min(times).isoformat() if times else None,
+        "last_publication_date": max(times).isoformat() if times else None,
+        "undated_notices": len(records) - len(times),
+        "complete_historical_coverage": False,
+        "region_scope": "procuring agency",
+    }
 
 
 async def _fetch_notices() -> list[ProcurementRecord]:
@@ -92,12 +161,15 @@ async def _fetch_notices() -> list[ProcurementRecord]:
         raise RuntimeError("PhilGEPS Indexes page has no table (HTML drift?)")
 
     rows = tables[0].find_all("tr")
+    retrieved_at = _now()
     records: list[ProcurementRecord] = []
     for row in rows[1:]:
         cells = [c.get_text(" ", strip=True) for c in row.find_all(["td", "th"])]
         if len(cells) < 7:
             continue
         ref, title, mode, classification, agency, pub_date, close_date = cells[:7]
+        link = row.find("a", href=True)
+        url = _tender_url(ref, str(link["href"])) if link is not None else None
         records.append(
             ProcurementRecord(
                 reference_number=ref or None,
@@ -105,11 +177,15 @@ async def _fetch_notices() -> list[ProcurementRecord]:
                 agency=agency or "(unknown)",
                 region=None,
                 mode_of_procurement=mode or None,
+                classification=classification or None,
                 approved_budget=None,
                 currency="PHP",
                 status="Open" if close_date else None,
                 date_published=_parse_phil_date(pub_date),
+                closing_date=_parse_phil_date(close_date),
                 award_date=None,
+                source_url=url or PHILGEPS_INDEX_URL,
+                fetched_at=retrieved_at,
             )
         )
 
@@ -141,10 +217,9 @@ async def search_procurement(
 ) -> list[dict] | dict:
     """Search PH government procurement from PhilGEPS open data.
 
-    Note: the PhilGEPS public portal does not expose server-side search for
-    external clients, so this tool fetches the latest ~100 bid notices and
-    filters them in-memory. Data is cached 6 hours. Keyword/agency/region
-    filters are applied client-side (case-insensitive substring match).
+    Searches one page of current bid notices (about 100). Use
+    query_procurement_archive for dated bulk procurement records. Region
+    matches procuring agency text when the listing lacks a region field.
     Examples:
 
       search_procurement(keyword="flood")
@@ -159,7 +234,7 @@ async def search_procurement(
     Args:
         keyword: Search term matched against title + agency + classification.
         agency: Partial match on procuring entity name.
-        region: PH region filter (partial match).
+        region: PH procuring agency region filter (whole tokens).
         date_from / date_to: YYYY-MM-DD bounds on publish date. Drops an
             undated record when either bound is set.
         limit: Max results (default 20, max 100).
@@ -168,7 +243,7 @@ async def search_procurement(
     """
     limit = max(1, min(int(limit), 100))
 
-    from_date = _parse_phil_date(date_from) if date_from else None
+    from_date = _request_date(date_from) if date_from else None
     if date_from and from_date is None:
         return failure_result(
             "PhilGEPS",
@@ -178,12 +253,22 @@ async def search_procurement(
             validation_error=True,
             results=[],
         )
-    to_date = _parse_phil_date(date_to) if date_to else None
+    to_date = _request_date(date_to) if date_to else None
     if date_to and to_date is None:
         return failure_result(
             "PhilGEPS",
             PHILGEPS_INDEX_URL,
             f"date_to {date_to!r} is not a valid date; use YYYY-MM-DD.",
+            license=PHILGEPS_LICENSE,
+            validation_error=True,
+            results=[],
+        )
+
+    if from_date and to_date and from_date > to_date:
+        return failure_result(
+            "PhilGEPS",
+            PHILGEPS_INDEX_URL,
+            "date_from must be on or before date_to.",
             license=PHILGEPS_LICENSE,
             validation_error=True,
             results=[],
@@ -206,16 +291,24 @@ async def search_procurement(
     region_lc = region.lower().strip() if region else None
 
     results: list[dict] = []
+    coverage = _listing_coverage(records)
     undated_dropped = 0
     for record in records:
-        haystack = f"{record.title} {record.agency} {record.mode_of_procurement or ''}".lower()
+        haystack = " ".join(
+            (
+                record.title,
+                record.agency,
+                record.mode_of_procurement or "",
+                record.classification or "",
+            )
+        ).lower()
         if kw_lc and kw_lc not in haystack:
             continue
         if agency_lc and agency_lc not in record.agency.lower():
             continue
         if region_lc:
             record_region = (record.region or "").lower()
-            if region_lc not in record_region and region_lc not in record.agency.lower():
+            if not _matches_region(region_lc, record_region, record.agency):
                 continue
         if (from_date or to_date) and record.date_published is None:
             undated_dropped += 1
@@ -228,7 +321,9 @@ async def search_procurement(
         results.append(
             {
                 **record.model_dump(mode="json"),
-                "data_retrieved_at": retrieved_at.isoformat(),
+                "source_url": record.source_url or PHILGEPS_INDEX_URL,
+                "data_retrieved_at": (record.fetched_at or retrieved_at).isoformat(),
+                "coverage": coverage,
             }
         )
         if len(results) >= limit:
@@ -369,11 +464,7 @@ async def get_procurement_summary(
     for r in records:
         if agency_lc and agency_lc not in r.agency.lower():
             continue
-        if (
-            region_lc
-            and region_lc not in (r.region or "").lower()
-            and region_lc not in r.agency.lower()
-        ):
+        if region_lc and not _matches_region(region_lc, r.region or "", r.agency):
             continue
         if year and r.date_published is None:
             undated_dropped += 1
@@ -405,6 +496,8 @@ async def get_procurement_summary(
             for a, c in sorted(agency_totals.items(), key=lambda kv: -kv[1])[:10]
         ],
         "reference_period": {"from": reference_from, "to": reference_to},
+        "coverage": _listing_coverage(records),
+        "source_url": PHILGEPS_INDEX_URL,
         "note": (
             "Summary computed over latest ~100 PhilGEPS bid notices (6h cache). "
             "Approved budget totals are not published in the open listing."

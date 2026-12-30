@@ -157,6 +157,38 @@ async def test_search_infra_region_filter():
 
 
 @pytest.mark.asyncio
+async def test_infra_region_search_and_summary_use_procuring_agency(monkeypatch):
+    async def _stub():
+        return [
+            _record(
+                title="Road repair in Region VII",
+                agency="DPWH",
+                region=None,
+                reference_number="TITLE-ONLY",
+            ),
+            _record(
+                title="Road repair in Region VIII",
+                agency="DPWH - Region VII",
+                region=None,
+                reference_number="AGENCY-REGION",
+            ),
+        ]
+
+    monkeypatch.setattr(infra_module, "_fetch_notices", _stub)
+
+    results = await infra_module.search_infra_projects(region="Central Visayas")
+    assert [row["project_id"] for row in results] == ["AGENCY-REGION"]
+    assert results[0]["coverage"]["region_scope"] == "procuring agency"
+
+    # The numbered alias must have the same meaning in search and summary.
+    numbered = await infra_module.search_infra_projects(region="Region VII")
+    assert [row["project_id"] for row in numbered] == ["AGENCY-REGION"]
+    summary = await infra_module.summarize_infra_spending(region="Region VII")
+    assert summary["total_count"] == 1
+    assert summary["by_region"] == {"Region VII": 1}
+
+
+@pytest.mark.asyncio
 async def test_search_infra_year_filter_excludes_undated_record(monkeypatch):
     """Latent bug 15: a record with no publish date passed any year filter."""
     undated = _record(
@@ -338,20 +370,12 @@ async def test_summarize_infra_spending_upstream_failure_sets_data_status(monkey
     assert summary["rules_not_computable"]
 
 
-# --- R2.9 per-capita scoping: withhold the rate below MIN_SAMPLE_FOR_PER_CAPITA ---
-
-
-def test_infra_sample_coverage_below_threshold():
-    coverage = infra_module.infra_sample_coverage(6)
+@pytest.mark.parametrize("count", [0, 6, 500, 1000])
+def test_infra_sample_size_cannot_establish_geographic_coverage(count):
+    coverage = infra_module.infra_sample_coverage(count)
     assert coverage["sufficient_for_per_capita"] is False
-    assert coverage["coverage_caveat"] is not None
-    assert "6" in coverage["coverage_caveat"]
-
-
-def test_infra_sample_coverage_at_or_above_threshold():
-    coverage = infra_module.infra_sample_coverage(infra_module.MIN_SAMPLE_FOR_PER_CAPITA)
-    assert coverage["sufficient_for_per_capita"] is True
-    assert coverage["coverage_caveat"] is None
+    assert str(count) in coverage["coverage_caveat"]
+    assert "per-capita rate is unknown" in coverage["coverage_caveat"]
 
 
 @pytest.mark.asyncio
