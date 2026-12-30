@@ -596,6 +596,21 @@ def _query(
         source_warnings = []
         coverage_issues = []
         for _, manifest in partitions:
+            unidentified = manifest.get("rows_without_usable_references", 0)
+            if unidentified:
+                source_warnings.append(
+                    f"{manifest['source_system']} Q{manifest['export_quarter']} had "
+                    f"{unidentified} rows without a usable bid or award reference. "
+                    "Reference counts exclude those rows."
+                )
+            if stage == "award" and manifest.get("rows_with_award_date") == 0:
+                coverage_issues.append(
+                    {
+                        "source_system": manifest["source_system"],
+                        "export_quarter": manifest["export_quarter"],
+                        "reason": "The partition supplies no dated awards.",
+                    }
+                )
             replacements = manifest.get("rows_with_decoding_replacements", 0)
             if replacements:
                 source_warnings.append(

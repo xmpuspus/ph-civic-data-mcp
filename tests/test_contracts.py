@@ -48,8 +48,8 @@ async def test_official_award_matches_ids_and_excludes_contact_fields(monkeypatc
     assert result["notice_to_proceed_date"] is None
     assert result["bid_reference"] == "179392"
     assert result["project_location"] == "Quezon"
-    assert result["approved_budget_for_contract_php"] == 709_522.14
-    assert result["reported_award_contract_amount_php"] == 703_884.82
+    assert result["approved_budget_for_contract_php"] == pytest.approx(709_522.14, abs=0.001)
+    assert result["reported_award_contract_amount_php"] == pytest.approx(703_884.82, abs=0.001)
     assert "Contact Details" not in str(result)
     assert "Contact Address" not in str(result)
     assert result["corporate_awardee"] == "Fixtures Company"
@@ -105,13 +105,15 @@ async def test_dpwh_fallback_protects_unknown_implementation_fields(monkeypatch)
     result = await contracts.get_dpwh_project(expected)
     assert result["data_status"] == "success"
     assert result["via"] == "BetterGov.ph proxy"
-    assert result["reported_physical_progress_pct"] == 87.5
+    assert result["reported_physical_progress_pct"] == pytest.approx(87.5)
     assert result["progress_observed_at"] is None
     assert result["actual_payment_php"] is None
     assert result["coordinates_verified"] is False
     assert result["award_date"] == "2025-03-24"
-    assert result["approved_budget_for_contract_php"] == 66_380_404.59
-    assert result["reported_award_amount_php"] == 65_712_491.78
+    assert result["approved_budget_for_contract_php"] == pytest.approx(
+        66_380_404.59, rel=0, abs=0.001
+    )
+    assert result["reported_award_amount_php"] == pytest.approx(65_712_491.78, rel=0, abs=0.001)
     assert result["project_province_labels"] == ["CAVITE"]
     assert list(result["documents"]) == ["advertisement"]
     await contracts.get_dpwh_project(expected)
@@ -265,3 +267,23 @@ def test_catalog_keeps_quarter_and_system_identity():
         ("PhilGEPS 1.5", 1): SOURCE,
         ("mPhilGEPS", 2): SOURCE.replace("ABCDE", "FGHIJ"),
     }
+
+
+async def test_partitions_with_only_tenders_do_not_establish_award_coverage(monkeypatch, tmp_path):
+    monkeypatch.setenv("PH_CIVIC_PROCUREMENT_ARCHIVE", str(tmp_path))
+    _build_partition(
+        tmp_path,
+        "PhilGEPS 1.5",
+        4,
+        [_record(award="NULL", award_date="NULL", award_amount="0.00", award_status="NULL")],
+        delimiter="\t",
+    )
+    award = await archive.query_procurement_archive(
+        2025, 4, stage="award", source_system="PhilGEPS 1.5"
+    )
+    assert award["all_requested_partitions_indexed"] is True
+    assert award["data_status"] == "indeterminate"
+    assert award["results"] == []
+    assert "no dated awards" in award["coverage_issues"][0]["reason"]
+    tender = await archive.query_procurement_archive(2025, 4, source_system="PhilGEPS 1.5")
+    assert tender["data_status"] == "success"
