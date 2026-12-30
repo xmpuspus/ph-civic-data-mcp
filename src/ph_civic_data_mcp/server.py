@@ -313,6 +313,8 @@ def civic_framing_resource() -> str:
     ),
 )
 def area_briefing(location: str, language: str = "en") -> str:
+    if language not in {"en", "fil", "ceb"}:
+        return "Ask the user to choose English (en), Filipino (fil) or Cebuano (ceb)."
     return (
         f"Call get_area_profile with location={location!r} and language={language!r}. "
         "If ambiguous, ask which place. Start with the sourced briefing in that language. "

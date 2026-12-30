@@ -311,7 +311,7 @@ async def get_area_profile(
             add(
                 "infra",
                 search_infra_projects,
-                province=province_name or locality_name,
+                province=None if resolved["level"] == "region" else province_name or locality_name,
                 region=region_name,
                 limit=100,
             )

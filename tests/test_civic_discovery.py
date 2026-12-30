@@ -90,6 +90,21 @@ async def test_client_prompts_direct_people_to_the_right_public_records():
     assert "bid ceilings" in procurement and "unknown without a payment record" in procurement
 
 
+async def test_client_read_updates_local_health_and_rejects_unknown_language(monkeypatch):
+    monkeypatch.setattr(health, "_OBSERVATIONS", {})
+    async with Client(mcp) as client:
+        reply = await client.get_prompt("area_briefing", {"location": "Tacloban", "language": "fr"})
+        text = reply.messages[0].content.text
+        assert "get_area_profile" not in text and "Cebuano (ceb)" in text
+        await client.call_tool(
+            "get_local_indicators",
+            {"location": "Tacloban", "year": 2023, "metrics": ["poverty_incidence_pct"]},
+        )
+        result = (await client.call_tool("get_data_freshness", {})).structured_content
+    read = result["observation_health"]["PSA local statistics"]
+    assert read["last_status"] == "success" and read["reference_period"] == 2023
+
+
 def test_readme_source_matrix_matches_the_server_catalog():
     render = runpy.run_path(str(ROOT / "scripts" / "render_source_matrix.py"))["render"]
     readme = (ROOT / "README.md").read_text(encoding="utf-8")

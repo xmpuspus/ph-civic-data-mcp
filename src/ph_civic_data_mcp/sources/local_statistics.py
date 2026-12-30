@@ -51,8 +51,36 @@ def _index(filename):
     grouped = {}
     with (DATA / filename).open(encoding="utf-8", newline="") as stream:
         for row in csv.DictReader(stream):
+            if not row["psgc"] or not row["geography"] or not row["year"].isdigit():
+                raise ValueError("Incomplete local statistics row")
+            if filename == "employment.csv":
+                if not 0 <= float(row["estimate"]) <= 100 or not row["source_url"]:
+                    raise ValueError("Invalid employment observation")
+            else:
+                if not row["page"].isdigit() or row["denominator"] not in ("people", "families"):
+                    raise ValueError("Missing poverty source or population")
+                for key in ("estimate", "cv", "lower", "upper"):
+                    if row[key] != "*" and not math.isfinite(float(row[key])):
+                        raise ValueError("Invalid poverty observation")
             grouped.setdefault(row["psgc"], []).append(row)
+    if not grouped:
+        raise ValueError("Empty statistics file")
     return grouped
+
+
+SNAPSHOT_ERRORS = (OSError, csv.Error, ValueError, KeyError, TypeError, AttributeError)
+
+
+def snapshot_failure(exc: Exception, metric: str) -> dict:
+    status = "unavailable" if isinstance(exc, OSError) else "indeterminate"
+    health.record_observation("PSA local statistics", status)
+    return failure_result(
+        "PSA local statistics",
+        LFS if metric == EMPLOYMENT else REPORT,
+        f"Could not read the published {metric} series ({type(exc).__name__}).",
+        data_status=status,
+        **{metric: None},
+    )
 
 
 def _num(value):
@@ -61,7 +89,6 @@ def _num(value):
 
 def published(code: str, metric: str) -> list[dict]:
     """Return fresh copies of bundled PSA rows in ascending survey year."""
-    poverty = _index("poverty_2025.csv").get(code, [])
     common = dict(
         metric=metric,
         psgc_code=code,
@@ -79,7 +106,7 @@ def published(code: str, metric: str) -> list[dict]:
                 year=int(r["year"]),
                 value=float(r["estimate"]),
                 denominator="labor force aged 15+",
-                geography=poverty[0]["geography"],
+                geography=r["geography"],
                 method="Annual Labor Force Survey",
                 release="preliminary" if r["year"] == "2025" else "final",
                 source_table="PSA annual provincial LFS",
@@ -88,7 +115,7 @@ def published(code: str, metric: str) -> list[dict]:
             for r in _index("employment.csv").get(code, [])
         ]
     rows = []
-    for r in poverty:
+    for r in _index("poverty_2025.csv").get(code, []):
         if r["denominator"] != ("families" if metric == FAMILY else "people"):
             continue
         value = _num(r["estimate"])
@@ -134,7 +161,10 @@ def city_code(label: str) -> str | None:
 
 
 def family_result(code: str, year: int = 2025) -> dict:
-    row = next((r for r in published(code, FAMILY) if r["year"] == year), None)
+    try:
+        row = next((r for r in published(code, FAMILY) if r["year"] == year), None)
+    except SNAPSHOT_ERRORS as exc:
+        return snapshot_failure(exc, FAMILY)
     if not row:
         return failure_result(
             "PSA",
@@ -145,6 +175,7 @@ def family_result(code: str, year: int = 2025) -> dict:
             reference_year=year,
             poverty_incidence_pct=None,
         )
+    health.record_observation("PSA local statistics", "success", year, row["data_retrieved_at"])
     return {
         **row,
         "region": row["geography"],
@@ -233,7 +264,13 @@ async def observations(resolved: dict, metrics, year=None):
     blocks = {}
     caveats = []
     for metric in metrics:
-        series = published(resolved["psgc_10digit_code"], metric)
+        try:
+            series = published(resolved["psgc_10digit_code"], metric)
+        except SNAPSHOT_ERRORS as exc:
+            failure = snapshot_failure(exc, metric)
+            blocks[metric] = failure["data_status"]
+            caveats.extend(failure["caveats"])
+            continue
         if metric == PEOPLE and not series and resolved["level"] in {"city", "municipality"}:
             try:
                 series = await _small_area(resolved)
@@ -249,6 +286,15 @@ async def observations(resolved: dict, metrics, year=None):
                 "success" if series else "empty",
                 series[-1]["year"] if series else None,
             )
+        else:
+            eligible = [row for row in series if year is None or row["year"] == year]
+            if eligible:
+                latest = eligible[-1]
+                health.record_observation(
+                    "PSA local statistics", "success", latest["year"], latest["data_retrieved_at"]
+                )
+            else:
+                health.record_observation("PSA local statistics", "empty")
         if year is not None:
             series = [row for row in series if row["year"] == year]
         blocks[metric] = "success" if series else "empty"

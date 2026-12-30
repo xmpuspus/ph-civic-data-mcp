@@ -1072,11 +1072,18 @@ async def get_poverty_stats(region: str | None = None) -> dict:
         region: PH region (None returns national).
     """
     if region:
-        from ph_civic_data_mcp.sources.local_statistics import city_code, family_result
+        from ph_civic_data_mcp.sources import local_statistics as local
 
-        code = city_code(region)
+        try:
+            code = local.city_code(region)
+        except local.SNAPSHOT_ERRORS as exc:
+            if region.strip().casefold().startswith(
+                "city of "
+            ) or region.strip().casefold().endswith(" city"):
+                return local.snapshot_failure(exc, local.FAMILY)
+            code = None
         if code:
-            return family_result(code)
+            return local.family_result(code)
     key = cache_key({"tool": "poverty", "region": region})
     cache = CACHES["psa_poverty"]
     if key in cache:

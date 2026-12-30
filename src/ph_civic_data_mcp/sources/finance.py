@@ -1,7 +1,9 @@
 """Fiscal-year financial statements, matched by PSGC before and after retrieval."""
 
+import asyncio
 import math
 import re
+from weakref import WeakValueDictionary
 
 import httpx
 from cachetools import TTLCache
@@ -17,6 +19,7 @@ URL = "https://audits.bettergov.ph/api/v1/lgus"
 SOURCE = "COA Annual Financial Reports via BetterGov Audits"
 FIELDS = ("assets", "liabilities", "equity", "revenue", "expenses", "surplus", "subsidies")
 _CACHE = TTLCache(maxsize=128, ttl=86400)
+_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
 async def _json(url, **params):
@@ -36,8 +39,23 @@ def _parse(data, code, url, level):
         if type(year) is not int or year in seen:
             raise ValueError("Invalid or duplicate fiscal year")
         seen.add(year)
-        if row.get("submitted") != 1 or row.get("lguType") != level:
+        if row.get("submitted") == 0:
             continue
+        if row.get("submitted") != 1 or row.get("lguType") not in {
+            "city",
+            "municipality",
+            "province",
+        }:
+            raise ValueError("Invalid submission status or LGU type")
+        if row["lguType"] != level:
+            continue  # A municipality can become a city during the reported years.
+        standard = row.get("std")
+        if standard is not None and (not isinstance(standard, str) or not standard.strip()):
+            raise ValueError("Invalid accounting standard")
+        if row.get("revInclTransfers") not in (None, 0, 1):
+            raise ValueError("Invalid revenue transfer indicator")
+        if not isinstance(row["sourceFile"], str) or type(row["sourcePage"]) is not int:
+            raise ValueError("Invalid financial statement source")
         amounts = {}
         for field in FIELDS:
             value = row.get(field)
@@ -50,7 +68,7 @@ def _parse(data, code, url, level):
             {
                 **amounts,
                 "year": year,
-                "standard": row.get("std"),
+                "standard": standard,
                 "revenue_includes_transfers": row.get("revInclTransfers"),
                 "source_table": row["sourceFile"],
                 "source_page": row["sourcePage"],
@@ -77,37 +95,38 @@ async def accounts(resolved, year=None):
             reports=[],
         )
     try:
-        if code not in _CACHE:
-            name = re.sub(r"^city of | city$", "", resolved["name"].split(" (")[0], flags=re.I)
-            listing = await _json(URL, q=name)
-            candidates = listing["data"]
-            if not isinstance(candidates, list):
-                raise ValueError("Missing directory")
-            slugs = [r["slug"] for r in candidates if r["psgc_code"] == code]
-            if not slugs and listing["meta"]["total"] == len(candidates):
-                return failure_result(
-                    SOURCE,
-                    URL,
-                    "Directory search did not match this PSGC.",
-                    data_status="empty",
-                    reports=[],
-                )
-            if len(slugs) != 1 or not re.fullmatch(r"[a-z0-9-]+", slugs[0]):
-                raise ValueError("Incomplete directory or ambiguous match")
-            url = URL + "/" + slugs[0]
-            payload = await _json(url)
-            reports = _parse(payload["data"], code, url, level)
-            if not reports:
-                return failure_result(
-                    SOURCE,
-                    url,
-                    "The provider lists no submitted statements for this LGU type.",
-                    data_status="empty",
-                    reports=[],
-                )
-            _CACHE[code] = reports, now(), url
-        reports, when, url = _CACHE[code]
-    except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError) as exc:
+        async with _LOCKS.setdefault(code, asyncio.Lock()):
+            if code not in _CACHE:
+                name = re.sub(r"^city of | city$", "", resolved["name"].split(" (")[0], flags=re.I)
+                listing = await _json(URL, q=name)
+                candidates = listing["data"]
+                if not isinstance(candidates, list):
+                    raise ValueError("Missing directory")
+                slugs = [r["slug"] for r in candidates if r["psgc_code"] == code]
+                if not slugs and listing["meta"]["total"] == len(candidates):
+                    return failure_result(
+                        SOURCE,
+                        URL,
+                        "Directory search did not match this PSGC.",
+                        data_status="empty",
+                        reports=[],
+                    )
+                if len(slugs) != 1 or not re.fullmatch(r"[a-z0-9-]+", slugs[0]):
+                    raise ValueError("Incomplete directory or ambiguous match")
+                url = URL + "/" + slugs[0]
+                payload = await _json(url)
+                reports = _parse(payload["data"], code, url, level)
+                if not reports:
+                    return failure_result(
+                        SOURCE,
+                        url,
+                        "The provider lists no submitted statements for this LGU type.",
+                        data_status="empty",
+                        reports=[],
+                    )
+                _CACHE[code] = reports, now(), url
+            reports, when, url = _CACHE[code]
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, OverflowError) as exc:
         status = "unavailable" if isinstance(exc, httpx.HTTPError) else "indeterminate"
         health.record_observation(SOURCE, status)
         return failure_result(

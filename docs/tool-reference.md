@@ -777,6 +777,13 @@ refer to different fields. Delivery location uses the source text.
 Monetary subtotals use decimal PHP strings. Cross-system overlap and
 unpublished or conflicting amounts limit what these figures can support.
 
+For an unambiguous award marked `Updated` or `Updated/NTP Issued`,
+`source_contract_amount_php` keeps the reported amount. The tool excludes
+it from the subtotal and returns `amount_excluded_reason`.
+
+Legacy award `5450437` appears in the third quarter of 2024. Its award
+date falls in March 2025. Look up DPWH contract `25DQ0003` separately.
+
 ### get_dpwh_project
 
 Read one project by its DPWH contract ID.
@@ -885,8 +892,11 @@ Resolve the place by PSGC. Use both coordinates to supply an exact
 earthquake search point. Otherwise the tool uses a known place point
 when available. `earthquake_activity` describes the source window,
 observed count, radius, maximum magnitude and sampled events. The legacy
-30-day count and maximum stay null when the feed does not span that
-window. The legacy `earthquake_risk_level` stays null. Use the
+30-day count and maximum stay null if the listing starts within that
+window, has unreadable rows or lacks an event in the last 24 hours.
+
+The last event is a proxy for freshness. The feed does not publish
+a completeness timestamp. The legacy `earthquake_risk_level` stays null. Use the
 `site_hazard_assessment_url` for site exposure.
 
 Local wind signals require a verified publication, effective time and

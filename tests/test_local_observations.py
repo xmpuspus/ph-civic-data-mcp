@@ -1,5 +1,6 @@
 """Regression cases for incorrect geography, denominator, coverage and publication states."""
 
+import asyncio
 import csv
 import io
 from unittest.mock import AsyncMock
@@ -184,6 +185,88 @@ async def test_coa_identity_and_fiscal_year(monkeypatch):
     assert r["reports"][0]["expenses_php"] is None
     assert (await finance.get_lgu_finances("Tacloban", 2019))["data_status"] == "empty"
     assert fetch.await_count == 4
+
+
+@pytest.mark.parametrize(
+    "override",
+    [{"lguType": None}, {"std": []}, {"revInclTransfers": {}}, {"sourcePage": []}],
+)
+async def test_finance_rejects_invalid_metadata_before_caching(monkeypatch, override):
+    monkeypatch.setattr(finance, "_CACHE", {})
+    directory = {"data": [{"slug": "tacloban", "psgc_code": "0831600000"}]}
+    row = dict(fy=2025, submitted=1, lguType="city", revenue=100, sourceFile="a.pdf", sourcePage=1)
+    payload = {
+        "profile": {"type": "city", "name": "Tacloban", "psgc": "0831600000"},
+        "timeline_financials": [{**row, **override}],
+    }
+    monkeypatch.setattr(finance, "_json", AsyncMock(side_effect=[directory, {"data": payload}]))
+    result = await finance.get_lgu_finances("Tacloban", 2025)
+    assert result["data_status"] == "indeterminate" and not finance._CACHE
+
+
+async def test_concurrent_finance_reads_share_one_verified_statement(monkeypatch):
+    monkeypatch.setattr(finance, "_CACHE", {})
+    calls = []
+
+    async def fetch(url, **kwargs):
+        calls.append(url)
+        await asyncio.sleep(0)
+        if url == finance.URL:
+            return {"data": [{"slug": "tacloban", "psgc_code": "0831600000"}]}
+        return {
+            "data": {
+                "profile": {"type": "city", "name": "Tacloban", "psgc": "0831600000"},
+                "timeline_financials": [
+                    dict(
+                        fy=2025,
+                        submitted=1,
+                        lguType="city",
+                        revenue=100,
+                        sourceFile="a.pdf",
+                        sourcePage=1,
+                    )
+                ],
+            }
+        }
+
+    monkeypatch.setattr(finance, "_json", fetch)
+    one, two = await asyncio.gather(
+        finance.get_lgu_finances("Tacloban", 2025), finance.get_lgu_finances("0831600000")
+    )
+    assert one["reports"][0]["revenue_php"] == 100 and one["reports"] == two["reports"]
+    assert calls == [finance.URL, finance.URL + "/tacloban"]
+
+
+async def test_unreadable_poverty_file_preserves_labor_and_recovers(tmp_path, monkeypatch):
+    original = stats.DATA
+    (tmp_path / "employment.csv").write_bytes((original / "employment.csv").read_bytes())
+    monkeypatch.setattr(stats, "DATA", tmp_path)
+    stats._index.cache_clear()
+    try:
+        result = await autostitch.get_area_profile("Tacloban", ["local_labor", "poverty"])
+        assert result["blocks"]["poverty"] == "unavailable"
+        assert result["economy"][stats.EMPLOYMENT] == 95.2
+        assert (await psa.get_poverty_stats("City of Tacloban"))["data_status"] == "unavailable"
+        partial = await stats.get_local_indicators("Tacloban", year=2025)
+        assert partial["blocks"][stats.FAMILY] == "unavailable" and partial["partial"]
+        path = tmp_path / "poverty_2025.csv"
+        path.write_bytes(b"unusable")
+        assert (await stats.get_local_indicators("Tacloban", metrics=[stats.FAMILY]))[
+            "data_status"
+        ] == "indeterminate"
+        path.write_bytes((original / path.name).read_bytes())
+        assert (await psa.get_poverty_stats("City of Tacloban"))[stats.FAMILY] == 3.5
+    finally:
+        stats._index.cache_clear()
+
+
+async def test_region_profile_does_not_filter_province_by_region_name(monkeypatch):
+    search = AsyncMock(return_value=[{"agency": "DPWH - Region VII"}])
+    monkeypatch.setattr(autostitch, "search_infra_projects", search)
+    result = await autostitch.get_area_profile("Central Visayas", ["infra"])
+    assert result["correlations"]["infra_notice_count"] == 1
+    assert search.await_args.kwargs["province"] is None
+    assert search.await_args.kwargs["region"] == "Region VII (Central Visayas)"
 
 
 async def test_choices_and_scope_survive_composition():
