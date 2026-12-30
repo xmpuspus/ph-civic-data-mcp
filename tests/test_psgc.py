@@ -146,3 +146,16 @@ async def test_regions_and_browse_pagination_use_the_installed_edition():
     assert {p["psgc_10digit_code"] for p in first_page}.isdisjoint(
         p["psgc_10digit_code"] for p in last_page
     )
+
+
+def test_update_reports_only_changed_records(capsys):
+    import runpy
+    from pathlib import Path
+
+    updater = runpy.run_path(
+        str(Path(__file__).resolve().parents[1] / "scripts" / "update_psgc.py")
+    )
+    updater["report_changes"]([("1", "A"), ("2", "B")], [["1", "A"], ["2", "Changed"]])
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "0 added, 0 removed, 1 changed"
+    assert len(out) == 2 and out[1].startswith("2 ")

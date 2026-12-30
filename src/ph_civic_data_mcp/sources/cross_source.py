@@ -302,7 +302,9 @@ def _scope_alerts(alerts: list, places: list[dict], now: datetime) -> list[dict]
 
     def area_matches(label):
         keys = _warning_keys(label)
-        if label.casefold().startswith("region ") or label.casefold() == "caraga":
+        if keys == {"caraga"}:
+            return False
+        if any(k.startswith("region ") for k in keys):
             return bool(keys & region_keys)
         return bool(keys & (target_keys | region_keys))
 

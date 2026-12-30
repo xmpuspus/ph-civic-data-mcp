@@ -335,11 +335,22 @@ def _failure(problem: str, status: str = DATA_STATUS_UNAVAILABLE, **fields) -> d
     )
 
 
+def known_city(query: str) -> bool:
+    """Check a local coordinate key directly against the bundled city index."""
+    places, score = _resolve_candidates(_load_index(), query)
+    return score == 1 and len(places) == 1 and places[0].level == "city"
+
+
 def unique_area_label(text: str, level: str) -> bool:
-    """Text alone cannot distinguish two areas at the same level."""
-    name, _ = _query_parts(text)
+    """An untyped warning must distinguish every place with that label."""
+    name, explicit = _query_parts(text)
     try:
-        return len({p.code for p in _load_index().by_name.get(name, []) if p.level == level}) == 1
+        candidates = {
+            p.code: p.level
+            for p in _load_index().by_name.get(name, [])
+            if explicit is None or explicit == p.level
+        }
+        return len(candidates) == 1 and level in candidates.values()
     except PSGCFetchError:
         return False
 

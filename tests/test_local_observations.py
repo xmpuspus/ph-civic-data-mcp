@@ -324,9 +324,14 @@ async def test_regional_alert_cannot_select_a_municipality_in_another_region():
     }
     place = await resolve_ph_location("Caraga, Davao Oriental")
     assert not _scope_alerts([warning], [place], now)
+    assert not _scope_alerts([{**warning, "areas": ["Caraga."]}], [place], now)
+    barangay = await resolve_ph_location("0203129002")
+    assert not _scope_alerts([{**warning, "areas": ["Cebu"]}], [barangay], now)
+    assert _matches_region("region xiii (caraga)", "", "DPWH - CARAGA", "Project")
     region = await resolve_ph_location("Caraga, Philippines")
     assert region["level"] == "region"
     assert _scope_alerts([warning], [region], now)
+    assert not _scope_alerts([{**warning, "areas": ["Caraga"]}], [region], now)
     assert not _matches_region("region xiii (caraga)", "Region XI", "Municipality of Caraga")
     assert (await get_air_quality("City of Naga, Cebu"))["validation_error"]
     assert _sanitize("31.0") == 31
@@ -340,8 +345,15 @@ async def test_ambiguous_place_skips_token_forecast(monkeypatch):
     monkeypatch.setenv("PAGASA_API_TOKEN", "fixture")
     api = AsyncMock(side_effect=AssertionError("ambiguous place"))
     monkeypatch.setattr(pagasa, "_pagasa_api_forecast", api)
-    result = await pagasa.get_weather_forecast("Cebu")
-    assert not result["days"]
+    from ph_civic_data_mcp.utils.geo import CITY_COORDS, resolve_to_coords
+
+    for name in CITY_COORDS:
+        if (await resolve_ph_location(name)).get("ambiguous"):
+            assert await resolve_to_coords(name) is None, name
+            result = await pagasa.get_weather_forecast(name)
+            assert not result["days"], name
+    assert await resolve_to_coords("Municipality of Calamba") is None
+    assert await resolve_to_coords("Calamba City") == pytest.approx((14.2117, 121.1653))
     api.assert_not_awaited()
 
 

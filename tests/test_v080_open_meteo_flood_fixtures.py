@@ -133,7 +133,9 @@ async def test_an_empty_daily_time_is_indeterminate_and_never_cached(monkeypatch
 
     monkeypatch.setattr(flood_module, "fetch_with_retry", _fake)
 
-    result = await flood_module.get_flood_forecast("Cebu")
+    ambiguous = await flood_module.get_flood_forecast("Cebu")
+    assert ambiguous["data_status"] == "invalid_request"
+    result = await flood_module.get_flood_forecast("Cebu City")
     assert result["data_status"] == "indeterminate"
     assert result["upstream_error"] is True
     assert result["days"] == []

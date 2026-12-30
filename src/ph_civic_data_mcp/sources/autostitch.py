@@ -342,7 +342,7 @@ async def get_area_profile(
 
     def _take(name: str, label: str) -> dict | list | None:
         if name not in results:
-            if matched and name in selected and name in {"finance", "infra"}:
+            if matched and sections and name in selected and name in {"finance", "infra"}:
                 blocks[name] = "empty"
                 caveats.append(f"{label} does not cover this administrative level.")
             else:

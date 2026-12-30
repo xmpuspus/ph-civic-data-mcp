@@ -36,7 +36,10 @@ def _matches_region(region: str, *fields: str) -> bool:
     if fields and re.search(r"\bregion\s+[ivx]+(?:-[ab])?\b", fields[0], re.I):
         fields = fields[:1]
     if "caraga" in aliases and len(fields) > 1:
-        if fields[0].strip().casefold() == "caraga":
+        if fields[0].strip():
+            return fields[0].strip().casefold() == "caraga"
+        agency = fields[1].casefold()
+        if re.search(r"(?:^|\s[-–]\s)(?:regional office\s+)?caraga(?:\s+region)?$", agency):
             return True
         aliases = ("region xiii",)
     return any(

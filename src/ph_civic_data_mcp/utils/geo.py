@@ -238,57 +238,37 @@ class GeoResolveError(RuntimeError):
     """
 
 
-def requires_place_check(location: str) -> bool:
-    """Do not use an unqualified city lookup for these locations."""
-    key = location.strip().casefold()
-    return (
-        "," in key
-        or key.isdigit()
-        or key in {"cebu", "batangas", "davao", "iloilo", "tarlac", "san pedro", "cotabato"}
-        or "naga" in key
-        or "san fernando" in key
-    )
-
-
-async def resolve_to_coords(query: str) -> tuple[float, float] | None:
-    """Async resolver: try PSGC name canonicalisation, then CITY_COORDS.
-
-    PSGC does not expose coordinates, so this function normalises a query like
-    "Sta. Mesa, Manila" to its canonical PSGC name (e.g. "Manila") and then
-    looks up CITY_COORDS. A known city is served from CITY_COORDS first, so
-    it never reaches the network.
-
-    Raises GeoResolveError when PSGC itself failed, whether by a raised
-    transport error or an `upstream_error` envelope, so a caller can turn
-    that into its own failure envelope instead of reading it as "unknown
-    place". Returns None only for a clean PSGC no-match.
-    """
+async def exact_place(query: str) -> dict | None:
+    """Resolve against the local index before selecting any provider's point."""
     if not query:
         return None
-
-    direct = city_to_coords(query)
-    if direct is not None and not requires_place_check(query):
-        return direct
-
     from ph_civic_data_mcp.sources.psgc import resolve_ph_location
 
     try:
-        resolved = await resolve_ph_location(query)
+        place = await resolve_ph_location(query)
     except Exception as exc:
         raise GeoResolveError(str(exc)) from exc
-
-    if isinstance(resolved, dict) and resolved.get("upstream_error"):
-        caveats = resolved.get("caveats") or []
-        detail = caveats[0] if caveats else "PSGC API unavailable"
+    if place.get("upstream_error"):
+        detail = (place.get("caveats") or ["PSGC could not confirm the location"])[0]
         raise GeoResolveError(detail)
+    if not place.get("matched") or place.get("ambiguous") or place.get("match_score", 1) < 1:
+        return None
+    return place
 
-    if (
-        not isinstance(resolved, dict)
-        or not resolved.get("matched", True)
-        or resolved.get("ambiguous")
-    ):
+
+async def resolve_to_coords(query: str) -> tuple[float, float] | None:
+    """Only a verified geographic identity can select a city point."""
+    from ph_civic_data_mcp.sources.psgc import PSGCFetchError, known_city
+
+    key = query.strip().casefold()
+    if key in CITY_COORDS:
+        try:
+            return CITY_COORDS[key] if known_city(key) else None
+        except PSGCFetchError as exc:
+            raise GeoResolveError(str(exc)) from exc
+    place = await exact_place(query)
+    if not place:
         return None
-    name = resolved.get("name")
-    if not name:
-        return None
-    return city_reference(resolved)
+    if place.get("lat") is not None and place.get("lng") is not None:
+        return place["lat"], place["lng"]
+    return city_reference(place)

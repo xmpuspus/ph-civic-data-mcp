@@ -124,8 +124,8 @@ def validate(records, counts):
 
 
 def report_changes(old, new):
-    previous = {row[0]: row for row in old}
-    current = {row[0]: row for row in new}
+    previous = {row[0]: tuple(row) for row in old}
+    current = {row[0]: tuple(row) for row in new}
     added = current.keys() - previous.keys()
     removed = previous.keys() - current.keys()
     changes = {code for code in current.keys() & previous.keys() if previous[code] != current[code]}

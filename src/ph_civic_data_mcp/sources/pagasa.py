@@ -29,7 +29,6 @@ from ph_civic_data_mcp.sources.pagasa_warnings import (
     fetch_cap_alerts,
     parse_timestamp,
 )
-from ph_civic_data_mcp.sources.psgc import resolve_ph_location
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
 from ph_civic_data_mcp.utils.envelope import (
     DATA_STATUS_INDETERMINATE,
@@ -39,9 +38,8 @@ from ph_civic_data_mcp.utils.envelope import (
 )
 from ph_civic_data_mcp.utils.geo import (
     GeoResolveError,
-    city_reference,
+    exact_place,
     normalize_region,
-    requires_place_check,
     resolve_to_coords,
 )
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
@@ -97,20 +95,6 @@ def _wind_direction(degrees: float | None) -> str | None:
 
 
 async def _forecast_point(location: str) -> tuple[float, float] | None:
-    # A suffix in a qualified name may be a parent city, not the point the
-    # caller requested. Only use authoritative point data for such names.
-    if requires_place_check(location):
-        try:
-            place = await resolve_ph_location(location)
-        except Exception as exc:
-            raise GeoResolveError(str(exc)) from exc
-        if place.get("upstream_error"):
-            raise GeoResolveError("PSGC could not confirm this location")
-        if not place.get("matched") or place.get("ambiguous"):
-            return None
-        if place.get("lat") is not None and place.get("lng") is not None:
-            return place["lat"], place["lng"]
-        return city_reference(place)
     return await resolve_to_coords(location)
 
 
@@ -254,7 +238,7 @@ async def _pagasa_api_forecast(location: str, days: int, token: str) -> dict | N
     # dead code. Check the shape before touching `.get()` anywhere.
     if isinstance(payload, dict):
         forecast_record = payload
-    elif isinstance(payload, list) and payload and isinstance(payload[0], dict):
+    elif isinstance(payload, list) and len(payload) == 1 and isinstance(payload[0], dict):
         forecast_record = payload[0]
     else:
         log_stderr(f"PAGASA TenDay API returned an unexpected shape: {type(payload).__name__}")
@@ -390,13 +374,14 @@ async def get_weather_forecast(
         return cache[key]
 
     token = os.environ.get("PAGASA_API_TOKEN")
-    if not explicit_point and token and not requires_place_check(location):
-        result = await _pagasa_api_forecast(location, days, token)
-        if result:
-            cache[key] = result
-            return result
-
     try:
+        if not explicit_point and token and "," not in location and not location.strip().isdigit():
+            place = await exact_place(location)
+            if place and place["level"] in {"city", "municipality"}:
+                result = await _pagasa_api_forecast(location, days, token)
+                if result:
+                    cache[key] = result
+                    return result
         coords = (latitude, longitude) if explicit_point else await _forecast_point(location)
     except GeoResolveError as exc:
         log_stderr(f"get_weather_forecast PSGC resolve error: {exc}")
