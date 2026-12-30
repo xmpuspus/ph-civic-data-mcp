@@ -1,14 +1,14 @@
 # Tool reference
 
-All 41 tools in `ph-civic-data-mcp` 0.8.0. Every tool is read-only and
-idempotent, and every one that calls an upstream service declares
-`openWorldHint`.
-
-Every successful response carries `source` and `data_retrieved_at`. Read
-[Response contract](#response-contract) before you branch on a result.
+This reference covers all 47 read-only tools in `ph-civic-data-mcp` 1.0.0.
+Use the source and retrieval fields to trace results. See the
+[response contract](#response-contract) for missing, partial and unavailable
+data.
 
 - [PSA OpenSTAT catalog](#psa-openstat-catalog)
 - [PSA curated statistics](#psa-curated-statistics)
+- [PSA classification (PSIC)](#psa-classification-psic)
+- [Local statistics and public finance](#local-statistics-and-public-finance)
 - [Locations (PSGC)](#locations-psgc)
 - [Hazards](#hazards)
 - [Weather](#weather)
@@ -16,6 +16,7 @@ Every successful response carries `source` and `data_retrieved_at`. Read
 - [Elections (COMELEC 2025)](#elections-comelec-2025)
 - [Composites](#composites)
 - [Science and open data](#science-and-open-data)
+- [Government record](#government-record)
 - [Server](#server)
 - [Prompts](#prompts)
 - [Resources](#resources)
@@ -29,7 +30,7 @@ the tree level by level. One searches it by keyword.
 
 ### browse_psa_catalog
 
-Lists one level of the catalog. No argument returns the 27 subjects.
+Lists one level of the catalog. Omit the path to read the subjects.
 
 ```python
 browse_psa_catalog(path: str | None = None) -> dict
@@ -105,7 +106,7 @@ Folder depth varies by subject. `1F/FY` reaches tables in two levels.
 | `max_rows` | 1 to 5000, default 500 | Clamped, never an error. |
 | Path shape | Relative only | A scheme, host, query string, fragment, `..`, or odd character is rejected before any request. |
 
-A rejected argument returns `validation_error: true` and names what to fix. An
+A rejected argument returns `validation_error: true` and says what to fix. An
 OpenSTAT outage returns `upstream_error: true`. The two never overlap.
 
 PSA writes a missing cell as `..`. Those arrive as `null`, never `0`.
@@ -164,20 +165,21 @@ On failure: an outage sets `upstream_error: true` and `data_status:
 ### get_poverty_stats
 
 Full-year income poverty and subsistence incidence among families, in percent.
-The rates use the poverty and food thresholds respectively. Check
-`reference_year` for the period. The separate CBMS Multidimensional Poverty
-Index uses different measures.
+Check the measured geography and `reference_year`.
 
 ```python
 get_poverty_stats(region: str | None = None) -> dict
 ```
 
-Returns: `poverty_incidence_pct`, `subsistence_incidence_pct`, `region`,
-`reference_year`, `source_table`.
+Returns `poverty_incidence_pct`, `subsistence_incidence_pct`, `region`,
+`reference_year`, and `source_table` when available. Omit `region`
+to request the national figure. Exact city labels such as
+`"City of Tacloban"` can use the bundled direct PSA family estimates.
+City releases can return a null subsistence estimate. A missing incidence
+measure can return `empty` or `indeterminate`. Check `caveats`.
 
-If the family incidence measure is missing or ambiguous, the headline is
-indeterminate. A problem confined to the subsistence measure leaves the
-headline intact and adds a caveat. Neither result is cached.
+Use [get_local_indicators](#get_local_indicators) for a named year's local
+estimate, poverty among people, intervals, or a time series.
 
 ### get_inflation_stats
 
@@ -207,8 +209,8 @@ get_labor_stats(region: str | None = None) -> dict
 
 Returns: labor-force participation, employment, unemployment, and
 underemployment rates, plus `reference_period`. The series is national
-only. A `region` argument adds a caveat. A missing or ambiguous indicator
-label or code leaves that rate null with a caveat. Unpublished cells stay
+only. A `region` argument adds a warning. A missing or ambiguous indicator
+label or code leaves that rate null with a warning. Unpublished cells stay
 null and published zeros stay zero.
 
 On failure: an outage sets `upstream_error: true`. The server never caches
@@ -222,7 +224,7 @@ National health indicators from the PSA Health subject.
 get_health_indicators(indicator: str | None = None) -> dict
 ```
 
-Returns: with no argument, the curated headline set (maternal mortality
+Returns the headline set when you omit the indicator (maternal mortality
 ratio, total fertility rate). `indicator` fuzzy-matches any table under the
 Health subject, browse-discovered, never hardcoded.
 
@@ -240,7 +242,7 @@ timestamp is server wall clock, not data vintage.
 
 ### search_psic_codes
 
-Finds a PSIC code by description keyword or by code prefix. New in 0.8.0.
+Finds a PSIC code by description keyword or by code prefix.
 
 ```python
 search_psic_codes(query: str, limit: int = 20) -> dict
@@ -256,34 +258,99 @@ outside 1-100, returns `validation_error: true`. A Cloudflare challenge in
 place of the table returns `data_status: "unavailable"`. A missing or empty
 PSIC table returns `data_status: "indeterminate"`.
 
-PSA publishes the full 1362-row table on one page, with no key needed. The
+PSA publishes the full 1362-row table on one public page. The
 first call fetches and caches it for 24 hours, so a later query answers
 from memory.
+
+## Local statistics and public finance
+
+### get_local_indicators
+
+Read annual local poverty and labor estimates for a PSGC place or the
+Philippines.
+
+```python
+get_local_indicators(
+    location: str, year: int | None = None, metrics: list[str] | None = None
+) -> dict
+```
+
+Choose `poverty_incidence_pct` for families, `population_poverty_pct`
+for people, or `local_employment_rate_pct` for published annual labor
+markets. Omit `year` for the available history. Read each observation's
+own geography, method, period, source and uncertainty.
+
+Direct PSA poverty estimates and municipal small-area estimates use
+different methods.
+A censored value can carry a qualifier such as `below 0.05%` with a
+null exact number. Annual labor coverage is limited to supplied PSA
+release rows. Uncovered places and years do not borrow a parent value.
+
+### get_lgu_finances
+
+Read published COA accounts through BetterGov for a province, city, or
+municipality with a matched PSGC identifier.
+
+```python
+get_lgu_finances(location: str, year: int | None = None) -> dict
+```
+
+Omit `year` for available reports. Nominal peso amounts include
+published assets, liabilities, revenue and expenses where supplied.
+Report evidence includes the fiscal year, accounting standard, transfer
+treatment, and source filename and page. `source_url` links to the
+provider's record. A missing statement or fiscal year can return
+`empty`. Compare common fiscal years, accounting standards, LGU
+levels and transfer definitions.
+
+### get_nta_allocation
+
+Read published DBM National Tax Allotment shares for a local government.
+
+```python
+get_nta_allocation(location: str, fiscal_year: int | None = None) -> dict
+```
+
+The DBM COMPASS FY 2027 workbook covers fiscal years 2022 to 2027.
+Omit `fiscal_year` to read its latest column. The tool supports regions,
+provinces, cities, municipalities and barangays when a published row matches.
+
+Report `allocation_php` with `source_geography`, `fiscal_year`, `source_sheet`,
+`source_row`, `source_column`, and the source link. A published NTA share is
+an allocation. COA accounts record receipts and expenses separately.
 
 ## Locations (PSGC)
 
 ### resolve_ph_location
 
-Resolves a free-text place name to its canonical PSGC record.
+Resolves names and codes against the installed Philippine Standard
+Geographic Code publication.
 
 ```python
 resolve_ph_location(query: str) -> dict
 ```
 
-Returns: `psgc_code`, `name`, `level` (`region`, `province`, `city`,
-`municipality`, or `barangay`), `parent_code`, `region_name`,
-`match_score`, `alternatives` for an ambiguous name such as "San Juan".
-Handles nicknames (QC, Gensan, CDO, Metro Manila) and bridges "X City" to
-"City of X". "Cebu", "Bacolod", "Davao", and "Iloilo" now resolve to the
-city. A plain municipality now reads `level: "municipality"`. `region_name`
-is now filled at every level, not always null.
+Try `"Barangay 1, Caloocan City"`, `"Bacolod City"`,
+`"Negros Island Region"` or `"0831600000"`. The resolver accepts
+nicknames such as QC and CDO. Use a qualified name or a code when several
+places share a name. A qualified search must match the specific place
+and its named parents.
 
-On failure: no match returns `{"matched": false, "caveats": [...]}`. A PSGC
-outage adds `upstream_error: true` to the same shape.
+Check `matched`, `ambiguous`, `alternatives`, and `alternative_count`.
+An ambiguous result has `matched: false` and lists candidate codes and
+parents. An unmatched place also returns `matched: false`. An unreadable publication
+returns `unavailable`.
+
+A match gives the current `psgc_10digit_code` and PSGC edition. The legacy
+`psgc_code` field uses the unique nine-digit correspondence code when
+available. It falls back to the current code otherwise. Keep codes as
+strings. Administrative parent fields and geographic province fields
+can differ for highly urbanized cities. Use point coordinates for map
+or site questions.
 
 ### list_admin_units
 
-Lists children of a PSGC node, or the regions when no parent is given.
+Browse the installed PSGC publication.
 
 ```python
 list_admin_units(
@@ -294,33 +361,37 @@ list_admin_units(
 ) -> list[dict] | dict
 ```
 
-Returns: a list of PSGC records with `psgc_code`, `name`, `level`,
-`parent_code`, `region_name`. `limit` caps at 500. `offset` pages past 500
-children, for example Manila's 897 barangays.
+Omit the filters to list regions. Pass only a parent code to list its
+usual child units. Supply a level to browse descendants farther down
+the hierarchy. Available levels include regions, provinces, cities,
+municipalities, special areas, sub-municipalities, and barangays.
 
-On failure: a malformed `parent_code` (non-digit characters, a path
-character) returns `validation_error: true` with no upstream call. An
-outage returns `{results: [], upstream_error: true, caveats}`.
+Responses include both code fields and the edition. Use `limit` (up to
+500) and `offset` to page. A malformed code or unsupported level returns
+`invalid_request`. An unreadable publication returns `unavailable`.
 
 ### get_location_hierarchy
 
-Returns the full chain from region to barangay for one PSGC code.
+Read a PSGC record's administrative chain.
 
 ```python
 get_location_hierarchy(psgc_code: str) -> dict
 ```
 
-Returns: `psgc_code`, `chain` (a list of `{psgc_code, name, level,
-source_url}` from region down to the given code).
+Pass the current code or a unique correspondence code. `chain` runs
+from the region to the selected record, with paired codes, names and
+levels. A highly urbanized city's geographic province can be separate
+from its administrative chain. Consult `geographic_province_code`
+before interpreting physical location.
 
-On failure: a malformed `psgc_code` returns `validation_error: true` with
-no upstream call. An outage returns `upstream_error: true`.
+A malformed code returns `invalid_request`. A code outside the installed
+edition returns `empty`. An unreadable publication returns `unavailable`.
 
 ## Hazards
 
 ### get_latest_earthquakes
 
-Recent PHIVOLCS earthquakes, filtered by size, region, or distance.
+Read recent events from the PHIVOLCS listing.
 
 ```python
 get_latest_earthquakes(
@@ -333,43 +404,43 @@ get_latest_earthquakes(
 ) -> list[dict] | dict
 ```
 
-Returns: a list of events. Give `center_lat`, `center_lon`, and
-`radius_km` together to filter to one place. Each matched event then
-carries `distance_km`. `radius_km` must be positive.
+Give all three distance arguments to filter by epicenter distance from a
+point. Each match then includes `distance_km`. `region` is a substring
+filter on the event's reported location. `limit` caps at 100.
 
-On failure: giving only some of the three distance arguments returns
-`validation_error: true`. An outage returns `{results: [], upstream_error:
-true, caveats}`, never an empty list.
+Event times include the Philippine offset where the listing omits it.
+A record can carry `feed_rows_incomplete` when the parser could use
+only part of the listing.
+
+A fetch or parse failure returns an error envelope. An invalid radius or
+incomplete coordinate set returns `invalid_request`.
 
 ### get_earthquake_bulletin
 
-Reads the full bulletin for one PHIVOLCS earthquake event.
+Read a PHIVOLCS bulletin using the link from an earthquake record.
 
 ```python
 get_earthquake_bulletin(bulletin_url: str) -> dict
 ```
 
-Returns: the full bulletin fields for the event named by `bulletin_url`,
-which comes from `get_latest_earthquakes`.
-
-On failure: an empty, malformed, or non-PHIVOLCS URL returns a note entry
-with no upstream call.
+Returns the event's magnitude, depth, location, local time and any parsed
+intensity reports, along with the bulletin URL. An unreadable bulletin
+returns `indeterminate`. A missing archive page can return `empty`.
+The dedicated PHIVOLCS client permits only allowlisted HTTPS destinations.
 
 ### get_volcano_status
 
-Reads the current alert level for Philippine volcanoes.
+Read PHIVOLCS volcano alert levels from published bulletins.
 
 ```python
 get_volcano_status(volcano_name: str | None = None) -> list[dict] | dict
 ```
 
-Returns: a list of monitored volcanoes with recent bulletins, or one
-volcano's record when `volcano_name` is given (for example "Mayon",
-"Taal", "Kanlaon", "Bulusan").
-
-On failure: an unreachable or empty bulletin list returns `{results: [],
-upstream_error: true, caveats}`. One volcano's own bulletin fetch failing
-sets `upstream_error: true` on that entry, not a null alert level.
+Returns recent bulletin records nationally or for the named volcano, such
+as Mayon, Taal, Kanlaon or Bulusan. An unreadable detail page leaves its
+level null and adds a row-level error. An unavailable bulletin listing
+returns an error envelope. Follow each record's official bulletin link
+for its scope and dates.
 
 ### get_usgs_earthquakes_ph
 
@@ -397,16 +468,31 @@ On failure: giving only some of the three distance arguments returns
 
 ### get_historical_typhoons_ph
 
-Historical cyclone tracks that passed through the Philippine AOR.
+Read NOAA IBTrACS records for Western Pacific tropical cyclones.
 
 ```python
-get_historical_typhoons_ph(year: int | None = None, limit: int = 30) -> list[dict] | dict
+get_historical_typhoons_ph(
+    year: int | None = None,
+    limit: int = 30,
+    start_year: int | None = None,
+    end_year: int | None = None,
+    center_lat: float | None = None,
+    center_lon: float | None = None,
+    radius_km: float | None = None,
+) -> list[dict] | dict
 ```
 
-Returns: peak intensity, minimum pressure, and track period per storm, from
-NOAA IBTrACS. No `year` returns the last three years.
+Without a season filter, the tool reads the last-three-years feed.
+Use `year` or `start_year` with an optional `end_year`, from 1980
+through the current season. The tool uses PAGASA's published PAR boundary.
+It reports storm intensity, pressure, track period and whether a recorded
+point fell inside that boundary.
 
-On failure: an ERDDAP outage returns `upstream_error: true`.
+Pass all three point arguments to find tracks with a recorded sample
+within the radius, up to 1,000 km. Nearby mode includes samples outside
+the PAR. Check `passed_within_par`, `closest_sample_km` and
+`closest_sample_time_utc` separately. Sample distances alone cannot
+measure local impacts or interpolate the closest pass between readings.
 
 ### get_flood_forecast
 
@@ -426,7 +512,7 @@ for the nearest river cell, not a gauge). `forecast_days` runs 1 to 30.
 On failure: an unresolved `location`, or a `forecast_days` or `past_days`
 outside its range, returns `data_status: "invalid_request"`. A PSGC outage
 during location lookup, or an Open-Meteo fetch failure, returns
-`data_status: "unavailable"`. A response with no readable daily dates
+`data_status: "unavailable"`. A response that lacks readable daily dates
 returns `data_status: "indeterminate"` and is never cached.
 
 `get_earthquake_bulletin` only accepts a PHIVOLCS host. PHIVOLCS serves a
@@ -437,45 +523,56 @@ with verification off. That exception never reaches another host.
 
 ### get_weather_forecast
 
-Reads a 1 to 10 day forecast for a Philippine location.
+Read up to ten days of forecast data for a Philippine place or point.
 
 ```python
-get_weather_forecast(location: str, days: int = 3) -> dict
+get_weather_forecast(
+    location: str,
+    days: int = 3,
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> dict
 ```
 
-Returns: a forecast for `days` (clamped 1 to 10), and `data_source` naming
-which upstream answered. Uses the PAGASA TenDay API when
-`PAGASA_API_TOKEN` is set, and Open-Meteo otherwise.
+The server can use the optional PAGASA TenDay token for named places.
+Open-Meteo is the fallback and the source for explicit coordinates.
+Give both coordinates together. Read `data_source`, `source_url`
+and `days`. The `forecast_issued` field stays null when the source
+response omits the issue time. Retrieval time is separate.
 
-On failure: an outage returns `upstream_error: true`.
+Some places need caller-supplied coordinates. If the tool cannot find a
+point, it returns `empty` and a coordinate suggestion. A source response
+that lacks usable observations returns `indeterminate`.
 
 ### get_active_typhoons
 
-Reads active tropical cyclones in or near the PAR.
+Read the current PAGASA cyclone bulletin page.
 
 ```python
 get_active_typhoons() -> list[dict] | dict
 ```
 
-Returns: a list of active cyclones, empty when none are active.
-
-On failure: an unreachable PAGASA bulletin page returns `{results: [],
-upstream_error: true, caveats}`. This is never mistaken for "no active
-typhoons".
+A parsed bulletin has its actual issue time, `valid_until`,
+`bulletin_url`, and any usable named wind signals. An explicit PAGASA
+no-cyclone marker can produce an empty list. Expired or unrecognized
+bulletins produce `indeterminate`. For current warning decisions,
+use the original PAGASA bulletin.
 
 ### get_weather_alerts
 
-Reads active PAGASA weather warnings and advisories.
+Read public PAGASA weather warnings and advisories.
 
 ```python
 get_weather_alerts(region: str | None = None) -> list[dict] | dict
 ```
 
-Returns: a list of active alerts, or `[]` with a note when the page is
-reachable but its state is unclear, and `[]` with an explicit
-"no active warnings" signal when PAGASA says so.
-
-On failure: an unreachable page returns `upstream_error: true`.
+The tool reads the official active-warning panel and can read the PAGASA
+CAP alert feed. A usable alert includes its effective and expiry times,
+source URL and affected areas. The tool excludes expired or cancelled
+alerts. A supplied `region` filters by explicit area label or PSGC
+geocode. An empty filtered list means the feed did not include a matching
+record. Unconfirmed warning state returns an error envelope. For decisions
+that affect safety, consult the official warning directly.
 
 ### list_pagasa_advisory_files
 
@@ -504,7 +601,7 @@ On failure: an unknown `kind`, or a `limit` outside 1 to 100, returns
 
 ### search_procurement
 
-Keyword search across all PhilGEPS notices.
+Keyword search within the current PhilGEPS public notice listing.
 
 ```python
 search_procurement(
@@ -517,15 +614,16 @@ search_procurement(
 ) -> list[dict] | dict
 ```
 
-Returns: a list of matching notices, filtered client-side over the latest
-~100 published notices, cached 6 hours.
+Returns a list of matches from the first page of the public notice listing.
+Each record can carry window coverage and a notice URL. Region filtering
+uses the procuring entity. Use the archive tool for dated export files.
 
 On failure: an outage returns `{results: [], upstream_error: true,
 caveats}`, never cached.
 
 ### get_procurement_summary
 
-Reads aggregate procurement statistics over the latest notices.
+Summarize the current public notice sample.
 
 ```python
 get_procurement_summary(
@@ -544,7 +642,7 @@ and every breakdown empty, named in `rules_not_computable`.
 
 ### search_infra_projects
 
-Searches the infra subset: construction, roads, bridges, flood control.
+Search the infrastructure subset of the first public notice page.
 
 ```python
 search_infra_projects(
@@ -566,7 +664,7 @@ On failure: an outage returns `upstream_error: true`.
 
 ### get_infra_project
 
-Reads the full record for one infrastructure project.
+Read the available record for one infrastructure notice in the current sample.
 
 ```python
 get_infra_project(project_id: str) -> dict
@@ -576,12 +674,13 @@ Returns: full project fields (`cost_php`, `progress_pct`,
 `funding_source`, `contractor`, coordinates, documents) where the upstream
 listing exposes them, null otherwise.
 
-On failure: an empty `project_id` returns a note entry with no upstream
-call. An outage returns `upstream_error: true`.
+On failure, the tool rejects a blank `project_id` before querying the
+listing. An outage returns `upstream_error: true`.
 
 ### summarize_infra_spending
 
-Aggregates infrastructure procurement statistics by category, region, agency.
+Aggregate the sampled infrastructure notices by category, region or agency.
+The legacy tool name refers to the original source interface.
 
 ```python
 summarize_infra_spending(
@@ -593,9 +692,10 @@ summarize_infra_spending(
 
 Returns: `total_count`, `total_value_php`, `by_category`, `by_region`,
 `top_agencies`, `rules_evaluated`, `rules_not_computable`, `sample_size`,
-`sufficient_for_per_capita`, `coverage_caveat`. `sufficient_for_per_capita`
-is false, and a per-capita figure is withheld, below a 500-notice sample.
-`by_funding_source` is retired. PhilGEPS notices carry no such field.
+`sufficient_for_per_capita`, `coverage_caveat`. The current listing
+does not establish a per-capita rate or full-year expenditures. An
+available amount describes the notice's approved budget. The listing
+does not supply a dependable funding-source breakdown.
 
 On failure: an outage returns `upstream_error: true` with every breakdown
 empty, named in `rules_not_computable`.
@@ -619,13 +719,78 @@ is a cost-threshold flag. The open listing publishes no progress data for
 any notice.
 
 On failure: an outage in a cross-referenced source returns `upstream_error:
-true` and a note naming which one.
+true` and a warning that identifies the source.
 
 Every flagged item carries the disclaimer: statistical indicators derived from
 public data, and patterns may have legitimate explanations. Present results as
 starting points for investigation, never as evidence of wrongdoing.
 
-The window is the latest ~100 published notices, not a census of projects.
+The window includes the first page of published notices.
+
+### get_procurement_award
+
+Read a first-party modern PhilGEPS award record.
+
+```python
+get_procurement_award(award_reference: str) -> dict
+```
+
+Use the numeric award reference from the public board, such as `"78869"`.
+The record can include the related bid reference, approved budget,
+reported contract amount, award date, contractor or supplier, and
+project location where PhilGEPS publishes those fields. The award amount
+does not establish payment. An HTTP 404 returns `empty`. Unreadable
+details or a mismatched record return `indeterminate`.
+
+### query_procurement_archive
+
+Query locally indexed official PhilGEPS export files.
+
+```python
+query_procurement_archive(
+    year: int,
+    quarter: int | None = None,
+    keyword: str | None = None,
+    bid_reference: str | None = None,
+    award_reference: str | None = None,
+    buyer_region: str | None = None,
+    stage: str = "tender",
+    limit: int = 20,
+    event_year: int | None = None,
+    project_location: str | None = None,
+    source_system: str | None = None,
+) -> dict
+```
+
+Install the needed [official exports](https://philgeps.gov.ph/CmsHomePages/open-data)
+with `ph-civic-procurement-cache --year 2025`. The command reads published
+files and builds local SQLite indexes. Configure their location with
+`PH_CIVIC_PROCUREMENT_ARCHIVE`. The tool reports missing partitions and
+provides an install command when no requested archive is present.
+A partial result can carry usable rows with `indeterminate` status.
+
+`year` and `quarter` select export files. `event_year` filters
+tender publication or award dates separately. Choose `stage="tender"`
+or `stage="award"` and inspect totals by source system. Sources are
+`"PhilGEPS 1.5"` and `"mPhilGEPS"`. Buyer region and delivery location
+refer to different fields. Delivery location uses the source text.
+Monetary subtotals use decimal PHP strings. Cross-system overlap and
+unpublished or conflicting amounts limit what these figures can support.
+
+### get_dpwh_project
+
+Read one project by its DPWH contract ID.
+
+```python
+get_dpwh_project(contract_id: str) -> dict
+```
+
+Try `"25DQ0003"`. Returns reported progress and status, contract dates,
+budget, award amount, location and any supplied documents. Check `via`
+for the source used. The BetterGov proxy can supply a fallback.
+
+Check the coordinate verification flag and source warnings before using
+the location. Unpublished dates and vendor payments stay null.
 
 ## Elections (COMELEC 2025)
 
@@ -634,7 +799,7 @@ record, not a live feed.
 
 ### browse_election_results
 
-Walks the region, province, city, barangay, and precinct tree. New in 0.8.0.
+Walks the region, province, city, barangay, and precinct tree.
 
 ```python
 browse_election_results(code: str = "0") -> dict
@@ -649,7 +814,7 @@ On failure: a code that is not `"0"`, a region code, or 7 digits returns
 
 ### get_election_return
 
-Reads one precinct's official vote tally. New in 0.8.0.
+Reads one precinct's official vote tally.
 
 ```python
 get_election_return(precinct_code: str) -> dict
@@ -667,48 +832,72 @@ returns `validation_error: true`. A malformed body returns `data_status:
 
 ### get_area_profile
 
-One call: resolved PSGC identity, demographics, economy, procurement,
-hazards, and the 3-day outlook, with per-100k normalization.
+Get a sourced briefing and civic observations for one resolved place.
 
 ```python
-get_area_profile(location: str) -> dict
+get_area_profile(
+    location: str,
+    sections: list[str] | None = None,
+    language: str = "en",
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> dict
 ```
 
-Returns: `resolved`, `demographics` (population and poverty now describe
-the resolved place, not its region, with `population_geography`,
-`population_geography_level`, `population_psgc_code`,
-`population_reference_date`, `poverty_area`), `economy`, `procurement`,
-`hazard`, `weather`, `correlations` (`infra_notices_per_100k_population`),
-`national_reference` (`population`, `population_year`,
-`poverty_incidence_pct`, `poverty_year`, `population_share_pct`,
-`poverty_gap_pct_points`, withheld with a note when the place and national
-vintages differ), `blocks` (per-block status, now including `resolve`,
-`hierarchy`, `national_population`, `national_poverty`), `caveats`.
+Give a qualified place or a PSGC code. If several places match, use
+`resolved.alternatives` to ask the user which one they mean. Section
+selection limits provider calls. Choose from `population`, `poverty`
+(families), `people` (poverty among people), `local_labor`, `inflation`,
+`labor` (national), `finance`, `hazard`, `weather`, `infra`, and
+`national_reference`. Omit `sections` for all applicable blocks.
+`language` accepts English (`en`), Filipino (`fil`) and Cebuano
+(`ceb`). Supply both point coordinates for location-specific weather
+or seismic activity when the place lacks a known reference point.
 
-On failure: a block that fails carries its own note entry rather than
-sinking the response. `upstream_error: true` when any block is
-unavailable. The first call in a fresh process can take about 15 seconds
-under the PSA rate limit. Later calls are cached.
+Read `observations` for the measured geography, reference period,
+denominator, available uncertainty and source. Read `blocks` and
+`caveats` for missing or skipped sections and upstream errors.
+Useful sub-results can remain available when a sibling fails.
+
+Legacy fields `demographics`, `economy`, `procurement`, `hazard`,
+`weather`, `correlations` and `national_reference` remain available.
+The per-100,000 procurement rate stays null. A sample from the rolling
+listing cannot support that rate. Regional CPI and national labor can
+supply context for a local profile. Compare population share or a family
+poverty gap only when the local and national figures use compatible
+geography, periods and definitions.
 
 ### assess_area_risk
 
-Reads the hazard-only subset of `get_area_profile`, faster.
+Report nearby earthquake observations, scoped warnings and national
+volcano bulletin context.
 
 ```python
-assess_area_risk(location: str) -> dict
+assess_area_risk(
+    location: str,
+    radius_km: float = 100.0,
+    center_lat: float | None = None,
+    center_lon: float | None = None,
+) -> dict
 ```
 
-Returns: `earthquake_risk_level` (derived from 30-day seismic activity, not
-an official PHIVOLCS rating), typhoon signal status, active alerts,
-elevated volcano alerts, `caveats` for any failed sub-call.
+Resolve the place by PSGC. Use both coordinates to supply an exact
+earthquake search point. Otherwise the tool uses a known place point
+when available. `earthquake_activity` describes the source window,
+observed count, radius, maximum magnitude and sampled events. The legacy
+30-day count and maximum stay null when the feed does not span that
+window. The legacy `earthquake_risk_level` stays null. Use the
+`site_hazard_assessment_url` for site exposure.
 
-On failure: a sub-call failure adds a note entry rather than sinking the
-response.
+Local wind signals require a verified publication, effective time and
+area match. A null signal means the tool could not confirm the local
+state. A false signal reports a verified no-active-cyclone state from
+the source at retrieval. Volcano alerts keep national scope. Read
+`blocks` and `caveats` before interpreting a partial result.
 
 ### compare_areas
 
-Compares civic indicators for 2 to 5 Philippine places, side by side. New
-in 0.7.0.
+Compare two to five places side by side.
 
 ```python
 compare_areas(
@@ -718,24 +907,29 @@ compare_areas(
 ) -> dict
 ```
 
-Returns: `rows` (one per place, with `resolved_name`, `psgc_code`,
-`level`, and one column per metric), the effective `metrics` list,
-`comparable` (false when vintages or admin levels differ across places,
-with a note naming both), `data_status` (`indeterminate` when some places
-fail to resolve). `metrics` defaults to all eight of the allowlist:
-population, population_year, poverty_incidence_pct, poverty_year,
-headline_inflation_pct, employment_rate_pct, infra_notice_count,
-earthquake_risk_level. `format="csv"` adds an `export` field, a CSV
-string.
+Default columns stay compatible with earlier releases.
 
-On failure: a wrong location count, an unknown metric, or a bad `format`
-returns `validation_error: true` with no calls made. A place that never
-resolves still gets a row, with `resolved_name: null`.
+- `population`, `population_year`, `poverty_incidence_pct`, `poverty_year`
+- `headline_inflation_pct`, `employment_rate_pct`, `infra_notice_count`,
+  `earthquake_risk_level`
 
-Both `get_area_profile` and `assess_area_risk` fan out with `asyncio.gather`
-and degrade per upstream. Neither sinks the whole response on one failed
-source. A returned failure envelope from a sibling tool folds into
-`caveats` the same way a raised exception does.
+Request new metrics explicitly using `population_poverty_pct`,
+`local_employment_rate_pct`, `revenue_php`, `expenses_php`,
+`assets_php`, or `liabilities_php`. The tool requests only the profile
+sections those metrics need.
+
+`rows` preserves the original place-by-metric view. `comparison_receipt`
+carries demographic and economic evidence. For each metric, read
+`comparability` and `observation_rows` for the measured area, source,
+period, method, flags and reasons. A single `comparable` flag does not
+explain which metrics support comparisons. Legacy risk, national labor,
+and sampled notices cannot support local rankings. Years describe the
+reference period.
+
+Use `format="csv"` for the original wide table or
+`format="csv_long"` for one observation per row with provenance and a
+comparability decision. Unknown values remain blank. Invalid arguments
+return `invalid_request`. Unresolved places still receive a row.
 
 ## Science and open data
 
@@ -768,8 +962,8 @@ get_air_quality(location: str) -> dict
 Returns: PM2.5, PM10, CO, NO2, SO2, O3, European AQI, US AQI with a
 category. Timestamps are now genuine UTC, requested from Open-Meteo as UTC.
 
-On failure: a city outside the coordinate table returns a note entry with
-no upstream call. An outage returns `upstream_error: true`.
+On failure, the tool reports when it cannot find a forecast point.
+An outage returns `upstream_error: true`.
 
 ### get_vegetation_index
 
@@ -803,7 +997,7 @@ first. Accepts a World Bank code (`NY.GDP.MKTP.CD`) or an alias (`gdp`,
 
 A numeric row needs the requested `indicator.id` and either `countryiso3code`
 (PHL) or `country.id` (PH or PHL). Missing identity or conflicting country
-or series information makes the whole page `indeterminate`. No observations
+or series information makes the whole page `indeterminate`. Missing observations
 are returned or cached. An invalid code format returns `validation_error: true`
 before any upstream call.
 
@@ -811,7 +1005,7 @@ before any upstream call.
 
 Finds Philippine datasets on the Humanitarian Data Exchange (HDX) by
 keyword. Each dataset carries its own license, so read `license_id` before
-reuse. New in 0.8.0.
+reuse.
 
 ```python
 search_hdx_datasets(query: str, rows: int = 10) -> dict
@@ -821,13 +1015,14 @@ Returns: `query`, `total_count`, `datasets` (each with `name`, `title`,
 `organization`, `license_id`, `license_title`, `license_url`,
 `last_modified`, `num_resources`, `hdx_url`, and up to 20 `resources` with
 `name`, `format`, `url`, `size`, `last_modified`), `rows` (1 to 50, default
-10). Results sort by `metadata_modified` descending. A query with no match
+10). Results sort by `metadata_modified` descending. An unmatched query
 returns `data_status: "empty"` with an empty list.
 
 On failure: an empty query, a query over 200 characters, or `rows` outside
 1 to 50 returns `validation_error: true`. A body whose `success` field is
 not true, or whose `results` is not a list, returns
 `data_status: "indeterminate"`. An outage returns `upstream_error: true`.
+
 ## Government record
 
 ### get_official_gazette_feed
@@ -852,28 +1047,32 @@ empty item list.
 
 ### get_data_freshness
 
-Reads server health, version, and the full data-source catalog.
+Read the server version, source catalog, and health from this process.
 
 ```python
 get_data_freshness() -> dict
 ```
 
-Returns: `server_version`, `server_name`, `transport`, `tool_count`
-(the real registered count), `sources` (URL, freshness, TTL, license per
-source), `source_health` (per host: `last_success_at`, `last_failure_at`,
-`last_error`, `last_latency_ms`, `success_count`, `failure_count`, process
-local, empty on a cold start), `cache_age` (per cache: `size`,
-`ttl_seconds`).
+Check `server_version`, `transport`, and `tool_count` for the
+running server. `psgc_release` describes the installed geographic
+edition. `sources` lists source URLs, expected updates, cache TTLs and
+license notes.
 
-On failure: none. This tool touches no upstream. It is the one tool with
-`openWorldHint: false`.
+`source_health` reports HTTP transport results seen by this process.
+`observation_health` reports checks after validation, last usable
+periods and failures. Both start empty in a fresh process.
+
+`asof` is the time of this call.
+The legacy `cache_age` field reports per-cache sizes and configured
+TTLs. Check individual responses for observation and retrieval dates.
+This tool does not query upstream services.
 
 ## Prompts
 
 | Prompt | Arg | Sequence it drives |
 |---|---|---|
-| `area_briefing` | `location` | A sourced civic briefing built on `get_area_profile` |
-| `infra_accountability_scan` | `area` | An infra-spending scan with the required defensible framing |
+| `area_briefing` | `location`, optional `language` | Resolve the place and explain each fact with its geography, period, scope and source |
+| `infra_accountability_scan` | `area` | Start with the sample, then check archive coverage, official award details and known DPWH contracts |
 | `psa_data_explorer` | `topic` | Browse, describe, and query the OpenSTAT catalog with explicit codes |
 
 ## Resources
@@ -885,49 +1084,25 @@ On failure: none. This tool touches no upstream. It is the one tool with
 
 ## Response contract
 
-A tool that returns a list returns a real list on success.
+List tools return a list on success. An empty list describes the source
+and filters for that call. An error envelope can also carry
+`results: []`. Read its status before interpreting the result.
 
-On upstream failure it returns an envelope instead:
+| `data_status` | Meaning |
+|---|---|
+| `success` | The tool returned usable data. Read row and block coverage. |
+| `empty` | The source answered and the requested fact or record is absent from its coverage. |
+| `unavailable` | The tool could not get the required source or installed data. |
+| `indeterminate` | The tool could only establish part of the result or could not verify the source response. |
+| `invalid_request` | The request needs a different argument. |
 
-```json
-{
-  "results": [],
-  "upstream_error": true,
-  "caveats": ["ConnectError: ..."],
-  "source": "...",
-  "source_url": "...",
-  "data_retrieved_at": "..."
-}
-```
+Composites can include valid `observations`, archive `results`, or
+hazard sub-blocks beside a warning about partial data. Preserve the
+usable rows and qualify the scope. Older tools may use `upstream_error`
+or `validation_error` without a status. Check `caveats` as well.
 
-Read that as "the source was unreachable". Never as "no earthquakes", "no
-typhoons", or "no notices".
-
-Three rules follow from it:
-
-1. The server writes no failure to a cache, so a retry is meaningful.
-2. The `caveats` entry carries the real error text, not an exception class name.
-3. A parse that yields zero rows on a page that always has rows raises. The
-   server caches nothing.
-
-The three OpenSTAT catalog tools, plus `compare_areas`, `list_admin_units`, and
-`get_location_hierarchy`, add `validation_error: true` for a rejected
-argument. That one is not retryable. Fix the argument that `caveats` names.
-
-Single-value tools carry `data_status`, set through the same builder,
-`utils/envelope.py::failure_result`:
-
-| `data_status` | `upstream_error` | `validation_error` | Meaning |
-|---|---|---|---|
-| `success` | false | false | A figure, with its provenance |
-| `empty` | false | false | The source answered and has no row for this request |
-| `unavailable` | true | false | The source was down or answered with an unreadable body |
-| `indeterminate` | true | false | The source answered but the result cannot be trusted |
-| `invalid_request` | false | true | A caller mistake, named in `caveats` |
-
-`upstream_error` is true for `unavailable` and `indeterminate` only.
-`validation_error` is true for `invalid_request` only. A response never
-sets both flags at once.
-
-`get_population_stats` sets every one of these. Every 0.7.0 tool in this
-document adopts the same field.
+Use `source_url` and the table, rows, and page fields where provided.
+Use `data_retrieved_at` for when the system read or served a source.
+Use the reference period for when the estimate applies. Warning validity,
+published update time and cache settings describe different conditions.
+Keep unknown and censored values separate from a published zero.
