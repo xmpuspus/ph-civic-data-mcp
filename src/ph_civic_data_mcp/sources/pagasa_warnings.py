@@ -117,22 +117,33 @@ def _message(element: ElementTree.Element, url: str) -> dict:
             if any(lang.startswith("en") for lang in info_languages):
                 if not value(info, "language").lower().startswith("en"):
                     continue
-            onset = parse_timestamp(value(info, "onset") or value(info, "effective")) or sent
+            # CAP defaults effective to the message's sent time. The event
+            # can start later or already be underway when the warning is sent.
+            effective = parse_timestamp(value(info, "effective") or sent.isoformat())
+            raw_onset = value(info, "onset")
+            onset = parse_timestamp(raw_onset)
             expires = parse_timestamp(value(info, "expires"))
             event = value(info, "event")
-            areas = []
-            codes = []
+            affected_areas = []
             for area in info.findall(f"{{{namespace}}}area"):
-                name = value(area, "areaDesc")
-                if name:
-                    areas.append(name)
+                name = value(area, "areaDesc") or None
+                codes = []
                 for geocode in area.findall(f"{{{namespace}}}geocode"):
                     code = value(geocode, "value")
                     if value(geocode, "valueName").casefold() == "psgc" and re.fullmatch(
                         r"[0-9]{9,10}", code
                     ):
                         codes.append(code)
-            if not event or not expires or not (areas or codes) or expires <= onset:
+                if name or codes:
+                    affected_areas.append({"area_description": name, "psgc_codes": codes})
+            if (
+                not event
+                or not effective
+                or not expires
+                or not affected_areas
+                or expires <= effective
+                or (raw_onset and onset is None)
+            ):
                 invalid = True
                 continue
             rows.append(
@@ -142,10 +153,16 @@ def _message(element: ElementTree.Element, url: str) -> dict:
                     "event": event,
                     "headline": value(info, "headline") or None,
                     "severity": value(info, "severity") or None,
-                    "areas": areas,
-                    "psgc_codes": codes,
+                    "areas": [
+                        area["area_description"]
+                        for area in affected_areas
+                        if area["area_description"]
+                    ],
+                    "psgc_codes": [code for area in affected_areas for code in area["psgc_codes"]],
+                    "affected_areas": affected_areas,
                     "issued_at": sent.isoformat(),
-                    "effective_at": onset.isoformat(),
+                    "effective_at": effective.isoformat(),
+                    "onset_at": onset.isoformat() if onset else None,
                     "expires_at": expires.isoformat(),
                     "source": "PAGASA",
                     "source_url": url,

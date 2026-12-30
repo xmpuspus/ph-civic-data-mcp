@@ -13,6 +13,7 @@ is unavailable (tests) the resolver falls back to the cheap CITY_COORDS-only pat
 from __future__ import annotations
 
 from math import atan2, cos, radians, sin, sqrt
+from unicodedata import combining, normalize
 
 REGION_ALIASES: dict[str, str] = {
     "metro manila": "NCR",
@@ -219,6 +220,7 @@ def city_reference(place: dict) -> tuple[float, float] | None:
     if place.get("level") != "city":
         return None
     name = place["name"].casefold().removeprefix("city of ").removesuffix(" city")
+    name = "".join(char for char in normalize("NFKD", name) if not combining(char))
     code = {"naga": "0501724000", "san fernando": "0305416000"}.get(name)
     if code and place.get("psgc_10digit_code") != code:
         return None

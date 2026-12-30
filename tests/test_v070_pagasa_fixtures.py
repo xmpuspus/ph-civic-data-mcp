@@ -499,3 +499,96 @@ async def test_tenday_requires_agreement_of_all_supplied_identifiers(monkeypatch
     for field in ("rainfall", "tmin", "tmax", "wind_speed"):
         row["days"] = [{"date": "2026-12-03", field: True}]
         assert await pagasa_module._pagasa_api_forecast("Calamba", 1, TOKEN, place=place) is None
+
+
+@pytest.mark.parametrize("location", ["Calamba, Misamis Occidental", "1004204000"])
+async def test_tenday_uses_resolved_name_and_checks_provider_identity(monkeypatch, location):
+    body = {
+        "municipality": "Calamba",
+        "province": "Laguna",
+        "days": [{"date": "2026-12-15", "rainfall": 3}],
+    }
+
+    async def fetch(client, method, url, **kwargs):
+        assert url.startswith(pagasa_module.PAGASA_API_BASE)
+        assert kwargs["params"] == {"municipality": "Calamba"}
+        return _json_response(method, url, body)
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", fetch)
+    result = await pagasa_module.get_weather_forecast(location)
+    assert result["data_status"] == "indeterminate"
+    assert not CACHES["pagasa_forecast"]
+    body["province"] = "Misamis Occidental"
+    result = await pagasa_module.get_weather_forecast(location)
+    assert result["data_source"] == "pagasa_api"
+    assert result["location"] == location and len(result["days"]) == 1
+
+
+async def test_tenday_transport_error_without_model_point_is_unavailable(monkeypatch):
+    async def fetch(client, method, url, **kwargs):
+        assert url.startswith(pagasa_module.PAGASA_API_BASE)
+        raise httpx.ConnectError("fixture connection error")
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", fetch)
+    result = await pagasa_module.get_weather_forecast("Bataan")
+    assert result["data_status"] == "unavailable"
+    assert result["days"] == []
+    assert "ConnectError" in result["caveats"][0]
+    assert not CACHES["pagasa_forecast"]
+
+
+@pytest.mark.parametrize("location", ["Parañaque", "1381000000", "Paranaque"])
+async def test_forecast_point_matches_official_accented_name_and_code(monkeypatch, location):
+    monkeypatch.delenv("PAGASA_API_TOKEN")
+
+    async def fetch(client, method, url, **kwargs):
+        assert url.startswith(pagasa_module.OPEN_METEO_BASE)
+        assert kwargs["params"]["latitude"] == pytest.approx(14.4793)
+        assert kwargs["params"]["longitude"] == pytest.approx(121.0198)
+        return _json_response(
+            method, url, {"daily": {"time": ["2026-12-15"], "precipitation_sum": [0]}}
+        )
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", fetch)
+    result = await pagasa_module.get_weather_forecast(location)
+    assert result["data_source"] == "open_meteo"
+    assert result["location"] == location
+
+
+@pytest.mark.parametrize("second_card", [False, True])
+async def test_qualified_cyclone_area_and_partial_bulletin_coverage(monkeypatch, second_card):
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(pagasa_module, "_now", lambda: now)
+    cards = """
+    <div class="panel-body">
+    <h3>Tropical Cyclone Bulletin Nr. 4</h3><h4>Tropical Storm Sample</h4>
+    <p>Issued at 7:00 PM 15 December 2026</p>
+    <p>Valid until 11:00 PM 15 December 2026</p>
+    <p>TCWS No. 1: <strong>Batanes,</strong> except Basco and Itbayat</p>
+    <p>TCWS No. 2: Ilocos Norte</p></div>
+    """
+    if second_card:
+        cards += """
+        <div class="panel-body">
+        <h3>Tropical Cyclone Bulletin Nr. 5</h3><h4>Tropical Storm Other</h4>
+        <p>Issued at 7:00 PM 15 December 2026</p>
+        <p>Valid until an unreadable date</p></div>
+        """
+
+    async def fetch(client, method, url, **kwargs):
+        html = (
+            '<div class="tropical-cyclone-weather-bulletin-page">'
+            f'<div class="article-content">{cards}</div></div>'
+        )
+        return _html_response(method, url, html)
+
+    monkeypatch.setattr(pagasa_module, "fetch_with_retry", fetch)
+    result = await pagasa_module.get_active_typhoons()
+    if second_card:
+        assert result["data_status"] == "indeterminate"
+        assert not CACHES["pagasa_typhoons"]
+        result = result["results"]
+    else:
+        assert CACHES["pagasa_typhoons"]
+    assert len(result) == 1
+    assert result[0]["signal_numbers"] == {"Ilocos Norte": 2}

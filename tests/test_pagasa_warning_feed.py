@@ -106,3 +106,33 @@ async def test_public_alert_tool_reuses_verified_feed_for_exact_regions(monkeypa
     assert await pagasa.get_weather_alerts(region="Batanes") == []
     assert await pagasa.get_weather_alerts(region="1300000000")
     cache.clear()
+
+
+@pytest.mark.parametrize(
+    "effective",
+    ["", "<effective>2026-12-15T11:30:00+00:00</effective>"],
+)
+async def test_effective_warning_precedes_event_onset_and_keeps_area_codes(monkeypatch, effective):
+    body = _xml().decode()
+    body = body.replace(
+        "</info>",
+        f"<area><areaDesc>City of Manila</areaDesc></area>{effective}"
+        "<onset>2026-12-15T13:00:00+00:00</onset></info>",
+    )
+
+    async def download(url):
+        assert url == cap.CAP_FEED_URL
+        return body.encode()
+
+    monkeypatch.setattr(cap, "_download", download)
+    rows, complete = await cap.fetch_cap_alerts(NOW)
+    assert complete
+    assert len(rows) == 1
+    assert rows[0]["effective_at"] == (
+        "2026-12-15T11:30:00+00:00" if effective else rows[0]["issued_at"]
+    )
+    assert rows[0]["onset_at"] == "2026-12-15T13:00:00+00:00"
+    assert rows[0]["affected_areas"] == [
+        {"area_description": "National Capital Region", "psgc_codes": ["1300000000"]},
+        {"area_description": "City of Manila", "psgc_codes": []},
+    ]

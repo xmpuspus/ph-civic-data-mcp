@@ -14,11 +14,11 @@ import asyncio
 import os
 import re
 from datetime import date as date_cls
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from math import isfinite
 from urllib.parse import urljoin, urlsplit
-from zoneinfo import ZoneInfo
 
+import httpx
 from bs4 import BeautifulSoup
 from dateutil import parser as date_parser
 
@@ -53,7 +53,7 @@ PAGASA_TC_BULLETIN_URL = (
 )
 PAGASA_MAIN_URL = "https://bagong.pagasa.dost.gov.ph/"
 OPEN_METEO_LICENSE = "Open-Meteo CC BY 4.0"
-_PHILIPPINE_TIME = ZoneInfo("Asia/Manila")
+_PHILIPPINE_TIME = timezone(timedelta(hours=8))
 
 
 def _now() -> datetime:
@@ -243,15 +243,20 @@ async def _pagasa_api_forecast(
 ) -> dict | None:
     headers = {"Authorization": f"Bearer {token}"}
     field = "province" if place and place["level"] == "province" else "municipality"
-    params = {field: location}
+    provider_name = location.strip()
+    if place and ("," in provider_name or provider_name.isdigit()):
+        # TenDay takes names. Verify the returned PSGC identity even when
+        # the provider name is shared by several places.
+        provider_name = place["name"]
+    params = {field: provider_name}
+    response = await fetch_with_retry(
+        CLIENT, "GET", f"{PAGASA_API_BASE}/tenday/full", params=params, headers=headers
+    )
+    response.raise_for_status()
     try:
-        response = await fetch_with_retry(
-            CLIENT, "GET", f"{PAGASA_API_BASE}/tenday/full", params=params, headers=headers
-        )
-        response.raise_for_status()
         payload = response.json()
-    except Exception as exc:
-        log_stderr(f"PAGASA TenDay API error: {exc}; falling back to Open-Meteo")
+    except ValueError:
+        log_stderr("PAGASA TenDay API returned invalid JSON")
         return None
     if not payload:
         return None
@@ -410,15 +415,21 @@ async def get_weather_forecast(
 
     token = os.environ.get("PAGASA_API_TOKEN")
     attempted_tenday = False
+    tenday_error = None
     try:
-        if not explicit_point and token and "," not in location and not location.strip().isdigit():
+        if not explicit_point and token:
             place = await exact_place(location)
             if place and place["level"] in {"city", "municipality", "province"}:
                 attempted_tenday = True
-                result = await _pagasa_api_forecast(location, days, token, place=place)
-                if result:
-                    cache[key] = result
-                    return result
+                try:
+                    result = await _pagasa_api_forecast(location, days, token, place=place)
+                except (httpx.HTTPError, OSError) as exc:
+                    tenday_error = type(exc).__name__
+                    log_stderr(f"PAGASA TenDay request failed ({tenday_error})")
+                else:
+                    if result:
+                        cache[key] = result
+                        return result
         coords = (latitude, longitude) if explicit_point else await _forecast_point(location)
     except GeoResolveError as exc:
         log_stderr(f"get_weather_forecast PSGC resolve error: {exc}")
@@ -431,14 +442,19 @@ async def get_weather_forecast(
             data_source="open_meteo",
         )
     if coords is None and attempted_tenday:
+        caveat = (
+            f"PAGASA TenDay request failed ({tenday_error})."
+            if tenday_error
+            else "PAGASA could not verify this forecast."
+        )
         return failure_result(
             "PAGASA",
             PAGASA_API_BASE,
-            "PAGASA could not verify this forecast. Supply coordinates to try Open-Meteo.",
+            f"{caveat} Supply coordinates to try Open-Meteo.",
             location=location,
             days=[],
             data_source="pagasa_api",
-            data_status=DATA_STATUS_INDETERMINATE,
+            data_status=DATA_STATUS_UNAVAILABLE if tenday_error else DATA_STATUS_INDETERMINATE,
             license=PAGASA_LICENSE,
         )
     if coords is None:
@@ -539,12 +555,15 @@ def _signal_numbers(lines: list[str]) -> dict[str, int]:
             line,
             re.I,
         )
-        if not match:
+        if not match or re.search(
+            r"\b(?:portions?|including|except|exceptions?|excluding|remaining|"
+            r"part of|mainland|coastal)\b",
+            match[2],
+            re.I,
+        ):
             continue
         for area in re.split(r",\s*|;\s*|\s+and\s+", match[2].rstrip(".")):
-            if re.fullmatch(r"[\w][\w .'-]{1,70}", area) and not re.search(
-                r"\b(?:portion|including|except|remaining|part of|mainland|coastal)\b", area, re.I
-            ):
+            if re.fullmatch(r"[\w][\w .'-]{1,70}", area):
                 numbers[area.strip()] = int(match[1])
     return numbers
 
@@ -587,7 +606,13 @@ def _parse_cyclone_card(content, now: datetime) -> dict | None:
     inside = re.search(r"\b(?:inside|within) (?:the )?PAR\b", text, re.I)
     within_par = bool(inside) if bool(inside) != bool(outside) else None
 
-    signals = _signal_numbers(lines)
+    # Keep inline markup together so it cannot separate an exclusion from its area.
+    signal_rows = [
+        " ".join(row.get_text(" ", strip=True).split())
+        for row in content.select("p, li, tr")
+        if not row.select_one("p, li, tr")
+    ]
+    signals = _signal_numbers(signal_rows)
     if re.search(
         r"\b(?:all (?:wind )?signals (?:are|have been) lifted|no wind signal)\b", text, re.I
     ):
@@ -664,22 +689,16 @@ async def get_active_typhoons() -> list[dict] | dict:
 
     soup = BeautifulSoup(response.text, "lxml")
     sections = soup.select(_CYCLONE_PAGE)
-    if len(sections) == 1 and any(
+    cards = [card for section in sections for card in (section.select(".panel-body") or [section])]
+    if len(cards) == 1 and any(
         " ".join(h.get_text(" ", strip=True).lower().split()).rstrip(".") == _NO_CYCLONE
-        for h in sections[0].select(".panel-body h3")
+        for h in cards[0].select("h3")
     ):
         cache[key] = []
         return []
 
-    results = []
-    for section in sections:
-        cards = section.select(".panel-body") or [section]
-        for card in cards:
-            parsed = _parse_cyclone_card(card, now)
-            if parsed:
-                results.append(parsed)
-
-    if results:
+    results = [parsed for card in cards if (parsed := _parse_cyclone_card(card, now))]
+    if results and len(results) == len(cards):
         cache[key] = results
         return results
 
@@ -689,7 +708,7 @@ async def get_active_typhoons() -> list[dict] | dict:
         "PAGASA's current cyclone bulletin was not recognized or did not verify its validity.",
         data_status=DATA_STATUS_INDETERMINATE,
         license=PAGASA_LICENSE,
-        results=[],
+        results=results,
     )
 
 
