@@ -11,11 +11,13 @@ from __future__ import annotations
 import asyncio
 import csv
 from datetime import datetime, timezone
+from math import isfinite
 
-from ph_civic_data_mcp.models.climate import HistoricalTyphoon
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.models.climate import HistoricalTyphoon
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
-from ph_civic_data_mcp.utils.envelope import failure_envelope
+from ph_civic_data_mcp.utils.envelope import failure_envelope, failure_result
+from ph_civic_data_mcp.utils.geo import haversine_km
 from ph_civic_data_mcp.utils.http import (
     CLIENT,
     MAX_RETRIES,
@@ -45,8 +47,8 @@ ERDDAP_COLUMNS = [
     "tokyo_pres",
 ]
 
-PAR_MIN_LAT, PAR_MAX_LAT = 5.0, 25.0
-PAR_MIN_LNG, PAR_MAX_LNG = 115.0, 135.0
+PAR_BOUNDARY_URL = "https://www.pagasa.dost.gov.ph/learning-tools/philippine-area-of-responsibility"
+MAX_NEARBY_RADIUS_KM = 1_000.0
 
 # Every column _accumulate_storm reads by name. A drifted header missing one
 # of these parses every row to nothing, and the old code read that silently
@@ -72,9 +74,10 @@ def _f(val: str | None) -> float | None:
     if val is None or val == "" or val.upper() == "NAN":
         return None
     try:
-        return float(val)
+        number = float(val)
     except ValueError:
         return None
+    return number if isfinite(number) else None
 
 
 def _parse_time(val: str | None) -> datetime | None:
@@ -91,16 +94,21 @@ def _parse_time(val: str | None) -> datetime | None:
 def _in_par(lat: float | None, lng: float | None) -> bool:
     if lat is None or lng is None:
         return False
-    return PAR_MIN_LAT <= lat <= PAR_MAX_LAT and PAR_MIN_LNG <= lng <= PAR_MAX_LNG
+    # West edge follows (5N 115E), (15N 115E), (21N 120E), (25N 120E).
+    # The other three edges close the polygon at 135E and 5N.
+    if not 5.0 <= lat <= 25.0 or lng > 135.0:
+        return False
+    progress_along_diagonal = min(1.0, max(0.0, (lat - 15.0) / 6.0))
+    return lng >= 115.0 + 5.0 * progress_along_diagonal
 
 
-def _accumulate_storm(header: list[str], row: list[str], storms: dict[str, dict]) -> bool:
+def _accumulate_storm(
+    header: list[str],
+    row: list[str],
+    storms: dict[str, dict],
+    search_center: tuple[float, float] | None = None,
+) -> bool:
     """Parse one IBTrACS CSV data row and fold it into its storm's aggregate.
-
-    Exact port of the per-row logic the old buffer-then-loop version ran, one
-    row at a time, so the streaming rewrite in _stream_storms changes nothing
-    about which storms match the PAR filter or what their aggregated stats
-    come out to.
 
     Returns True when the row carried a sid and was folded into a storm,
     False when it was skipped. The caller counts the True rows, so a header
@@ -130,13 +138,26 @@ def _accumulate_storm(header: list[str], row: list[str], storms: dict[str, dict]
     if pres is None:
         pres = _f(col("tokyo_pres"))
     t = _parse_time(col("iso_time"))
+    season = _f(col("season"))
+    if (
+        lat is None
+        or lng is None
+        or not (-90 <= lat <= 90 and -180 <= lng <= 360)
+        or not t
+        or season is None
+        or not season.is_integer()
+        or col("basin") != "WP"
+    ):
+        return False
+    if lng > 180:
+        lng -= 360
 
     entry = storms.setdefault(
         sid,
         {
             "sid": sid,
             "name": col("name") or "UNNAMED",
-            "season": int(float(col("season") or 0)) or 0,
+            "season": int(season),
             "basin": col("basin") or "WP",
             "max_wind_kt": None,
             "min_pressure_mb": None,
@@ -144,6 +165,8 @@ def _accumulate_storm(header: list[str], row: list[str], storms: dict[str, dict]
             "end_time_utc": None,
             "track_points": 0,
             "passed_within_par": False,
+            "closest_sample_km": None,
+            "closest_sample_time_utc": None,
         },
     )
     entry["track_points"] += 1
@@ -162,10 +185,18 @@ def _accumulate_storm(header: list[str], row: list[str], storms: dict[str, dict]
             entry["end_time_utc"] = t
     if _in_par(lat, lng):
         entry["passed_within_par"] = True
+    if search_center is not None:
+        distance = haversine_km(*search_center, lat, lng)
+        previous = entry["closest_sample_km"]
+        if previous is None or distance < previous:
+            entry["closest_sample_km"] = distance
+            entry["closest_sample_time_utc"] = t
     return True
 
 
-async def _stream_storms(url: str) -> tuple[int, dict[str, dict]]:
+async def _stream_storms(
+    url: str, search_center: tuple[float, float] | None = None
+) -> tuple[int, dict[str, dict]]:
     """Stream the ERDDAP CSV and aggregate storms row by row.
 
     Reads response.aiter_lines() instead of buffering the whole body into
@@ -210,17 +241,19 @@ async def _stream_storms(url: str) -> tuple[int, dict[str, dict]]:
                             )
                         if not (WIND_COLUMNS & set(header)):
                             raise IBTrACSSchemaError(
-                                "ERDDAP header has no wind column (wmo_wind, usa_wind, or tokyo_wind)."
+                                "ERDDAP header has no wind column "
+                                "(wmo_wind, usa_wind, or tokyo_wind)."
                             )
                         if not (PRESSURE_COLUMNS & set(header)):
                             raise IBTrACSSchemaError(
-                                "ERDDAP header has no pressure column (wmo_pres, usa_pres, or tokyo_pres)."
+                                "ERDDAP header has no pressure column "
+                                "(wmo_pres, usa_pres, or tokyo_pres)."
                             )
                         continue
                     if not seen_units_row:
                         seen_units_row = True
                         continue
-                    if _accumulate_storm(header, row, storms):
+                    if _accumulate_storm(header, row, storms, search_center):
                         parsed_rows += 1
             return parsed_rows, storms
         except RETRYABLE_EXCEPTIONS as exc:
@@ -245,7 +278,15 @@ async def _stream_storms(url: str) -> tuple[int, dict[str, dict]]:
         "destructiveHint": False,
     },
 )
-async def get_historical_typhoons_ph(year: int | None = None, limit: int = 30) -> list[dict] | dict:
+async def get_historical_typhoons_ph(
+    year: int | None = None,
+    limit: int = 30,
+    start_year: int | None = None,
+    end_year: int | None = None,
+    center_lat: float | None = None,
+    center_lon: float | None = None,
+    radius_km: float | None = None,
+) -> list[dict] | dict:
     """Historical tropical cyclone tracks that passed through the Philippine AOR.
 
     Sourced from NOAA IBTrACS (International Best Track Archive), the
@@ -268,22 +309,77 @@ async def get_historical_typhoons_ph(year: int | None = None, limit: int = 30) -
     Args:
         year: Season year. None returns recent (last 3 years).
         limit: Max storms to return (default 30).
+        start_year: First included season, 1980 onward. Omit year if set.
+        end_year: Last included season. Defaults to the current year when
+                  start_year is set.
+        center_lat: Latitude of a search point. Supply center_lon and radius_km.
+        center_lon: Longitude of a search point.
+        radius_km: Match storms with a published track point in this radius.
+                   Nearby filtering includes points outside the PAR. The
+                   distance is to a sampled point, and does not measure impact.
     """
     limit = max(1, min(int(limit), 100))
-    ckey = cache_key({"tool": "ibtracs", "year": year, "limit": limit})
+    current_year = _now().year
+    if (
+        (year is not None and (start_year is not None or end_year is not None))
+        or (start_year is None and end_year is not None)
+        or any(
+            requested is not None and not 1980 <= requested <= current_year
+            for requested in (year, start_year, end_year)
+        )
+        or (start_year is not None and end_year is not None and start_year > end_year)
+    ):
+        return failure_result(
+            "NOAA IBTrACS",
+            ERDDAP_SINCE1980_URL,
+            "Give one year or a start_year and optional end_year, from 1980 through this season.",
+            validation_error=True,
+            results=[],
+        )
+    supplied = (center_lat is not None, center_lon is not None, radius_km is not None)
+    if (
+        (any(supplied) and not all(supplied))
+        or (center_lat is not None and not -90 <= center_lat <= 90)
+        or (center_lon is not None and not -180 <= center_lon <= 180)
+        or (radius_km is not None and not 0 < radius_km <= MAX_NEARBY_RADIUS_KM)
+    ):
+        return failure_result(
+            "NOAA IBTrACS",
+            ERDDAP_SINCE1980_URL,
+            "Supply center_lat, center_lon, and radius_km together and in range (up to 1,000 km).",
+            validation_error=True,
+            results=[],
+        )
+    search_center = (center_lat, center_lon) if all(supplied) else None
+    ckey = cache_key(
+        {
+            "tool": "ibtracs",
+            "year": year,
+            "limit": limit,
+            "start_year": start_year,
+            "end_year": end_year,
+            "search_center": search_center,
+            "radius_km": radius_km,
+        }
+    )
     cache = CACHES["ibtracs_tracks"]
     if ckey in cache:
         return cache[ckey]
 
-    base_url = ERDDAP_LAST3Y_URL if year is None else ERDDAP_SINCE1980_URL
+    historical = year is not None or start_year is not None
+    base_url = ERDDAP_SINCE1980_URL if historical else ERDDAP_LAST3Y_URL
     # ERDDAP tabledap query: cols after ?, filters after & (column names raw, values quoted if string)
     query_parts = [",".join(ERDDAP_COLUMNS), 'basin="WP"']
     if year is not None:
         query_parts.append(f"season={int(year)}")
+    if start_year is not None:
+        query_parts.extend(
+            [f"season>={int(start_year)}", f"season<={int(end_year or current_year)}"]
+        )
     full_url = f"{base_url}?{'&'.join(query_parts)}"
 
     try:
-        parsed_rows, storms = await _stream_storms(full_url)
+        parsed_rows, storms = await _stream_storms(full_url, search_center)
     except Exception as exc:
         log_stderr(f"IBTrACS error: {exc}")
         return failure_envelope(
@@ -305,12 +401,20 @@ async def get_historical_typhoons_ph(year: int | None = None, limit: int = 30) -
         )
 
     results: list[dict] = []
-    par_storms = [s for s in storms.values() if s["passed_within_par"]]
-    par_storms.sort(
+    if radius_km is None:
+        matches = [s for s in storms.values() if s["passed_within_par"]]
+    else:
+        matches = [
+            s
+            for s in storms.values()
+            if s["closest_sample_km"] is not None and s["closest_sample_km"] <= radius_km
+        ]
+    matches.sort(
         key=lambda s: s.get("start_time_utc") or datetime.min.replace(tzinfo=timezone.utc),
         reverse=True,
     )
-    for entry in par_storms[:limit]:
+    retrieved_at = _now()
+    for entry in matches[:limit]:
         storm = HistoricalTyphoon(
             sid=entry["sid"],
             name=entry["name"],
@@ -322,9 +426,26 @@ async def get_historical_typhoons_ph(year: int | None = None, limit: int = 30) -
             end_time_utc=entry["end_time_utc"],
             track_points=entry["track_points"],
             passed_within_par=entry["passed_within_par"],
-            data_retrieved_at=_now(),
+            data_retrieved_at=retrieved_at,
         )
-        results.append(storm.model_dump(mode="json"))
+        result = {
+            **storm.model_dump(mode="json"),
+            "source_url": full_url,
+            "license": "Public domain (NOAA)",
+            "par_boundary_source_url": PAR_BOUNDARY_URL,
+            "selection": "recorded PAR track point"
+            if search_center is None
+            else "nearby recorded track point",
+        }
+        if search_center is not None:
+            result.update(
+                center_lat=center_lat,
+                center_lon=center_lon,
+                radius_km=radius_km,
+                closest_sample_km=round(entry["closest_sample_km"], 2),
+                closest_sample_time_utc=entry["closest_sample_time_utc"].isoformat(),
+            )
+        results.append(result)
 
     cache[ckey] = results
     return results

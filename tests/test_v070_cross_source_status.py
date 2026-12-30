@@ -9,11 +9,58 @@ and nulls earthquake_risk_level when the earthquake or volcano data failed.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
 import pytest
 
 from ph_civic_data_mcp.sources import cross_source as cs
 
 DOWN_CAVEAT = "down"
+NOW = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _resolve_manila(monkeypatch):
+    monkeypatch.setattr(cs, "_now", lambda: NOW)
+    monkeypatch.setattr(
+        cs,
+        "resolve_ph_location",
+        AsyncMock(
+            return_value={
+                "matched": True,
+                "psgc_code": "1380600000",
+                "name": "City of Manila",
+                "level": "city",
+            }
+        ),
+    )
+    monkeypatch.setattr(cs, "get_location_hierarchy", AsyncMock(return_value={"chain": []}))
+
+
+def _feed():
+    return [
+        {
+            "datetime_pst": "2026-11-01T01:00:00+08:00",
+            "latitude": 7.9,
+            "longitude": 122.0,
+            "magnitude": 3.2,
+            "location": "Mindanao",
+            "bulletin_url": None,
+        },
+        {
+            "datetime_pst": "2026-12-15 19:55:00",
+            "latitude": 14.6,
+            "longitude": 121.0,
+            "magnitude": 2.2,
+            "location": "Near Manila",
+            "bulletin_url": "https://earthquake.phivolcs.dost.gov.ph/",
+        },
+    ]
+
+
+async def _quake_failure():
+    raise RuntimeError(DOWN_CAVEAT)
 
 
 def _down(**_):
@@ -32,7 +79,7 @@ def _empty(**_):
 
 @pytest.mark.asyncio
 async def test_all_four_children_down_gives_unavailable_and_null_risk(monkeypatch):
-    monkeypatch.setattr(cs, "get_latest_earthquakes", _down())
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", _quake_failure)
     monkeypatch.setattr(cs, "get_active_typhoons", _down())
     monkeypatch.setattr(cs, "get_weather_alerts", _down())
     monkeypatch.setattr(cs, "get_volcano_status", _down())
@@ -49,7 +96,8 @@ async def test_all_four_children_down_gives_unavailable_and_null_risk(monkeypatc
         "volcanoes": "unavailable",
     }
     assert len(result["caveats"]) == 4
-    assert all(DOWN_CAVEAT in c for c in result["caveats"])
+    assert any("PHIVOLCS earthquake query failed" in c for c in result["caveats"])
+    assert any(DOWN_CAVEAT in c for c in result["caveats"])
 
 
 @pytest.mark.asyncio
@@ -58,7 +106,7 @@ async def test_one_degraded_volcano_entry_gives_indeterminate_not_success(monkey
     can still carry upstream_error true when only its own bulletin fetch
     failed. That entry must not read as a clean volcano block.
     """
-    monkeypatch.setattr(cs, "get_latest_earthquakes", _empty())
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", AsyncMock(return_value=_feed()))
     monkeypatch.setattr(cs, "get_active_typhoons", _empty())
     monkeypatch.setattr(cs, "get_weather_alerts", _empty())
 
@@ -91,7 +139,7 @@ async def test_a_none_child_is_a_failure_not_a_clean_empty_list(monkeypatch):
     async def _none(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(cs, "get_latest_earthquakes", _none)
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", _none)
     monkeypatch.setattr(cs, "get_active_typhoons", _empty())
     monkeypatch.setattr(cs, "get_weather_alerts", _empty())
     monkeypatch.setattr(cs, "get_volcano_status", _empty())
@@ -106,8 +154,8 @@ async def test_a_none_child_is_a_failure_not_a_clean_empty_list(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_only_typhoon_child_down_gives_indeterminate_and_keeps_risk_level(monkeypatch):
-    monkeypatch.setattr(cs, "get_latest_earthquakes", _empty())
+async def test_typhoon_outage_preserves_the_observed_earthquake_activity(monkeypatch):
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", AsyncMock(return_value=_feed()))
     monkeypatch.setattr(cs, "get_active_typhoons", _down())
     monkeypatch.setattr(cs, "get_weather_alerts", _empty())
     monkeypatch.setattr(cs, "get_volcano_status", _empty())
@@ -116,12 +164,78 @@ async def test_only_typhoon_child_down_gives_indeterminate_and_keeps_risk_level(
 
     assert result["data_status"] == "indeterminate"
     assert result["upstream_error"] is True
-    assert result["earthquake_risk_level"] == "Low"
+    assert result["earthquake_risk_level"] is None
+    assert result["recent_earthquakes_30d"] == 1
+    assert result["earthquake_activity"]["event_sample"][0]["datetime_pst"].endswith("+08:00")
+    assert result["typhoon_signal_active"] is None
     assert result["blocks"] == {
         "earthquakes": "success",
         "typhoons": "unavailable",
         "alerts": "success",
         "volcanoes": "success",
     }
-    assert len(result["caveats"]) == 1
-    assert DOWN_CAVEAT in result["caveats"][0]
+    assert any(DOWN_CAVEAT in caveat for caveat in result["caveats"])
+
+
+@pytest.mark.asyncio
+async def test_unresolved_location_never_queries_hazards(monkeypatch):
+    monkeypatch.setattr(cs, "resolve_ph_location", AsyncMock(return_value={"matched": False}))
+    cyclone = AsyncMock(return_value=[])
+    monkeypatch.setattr(cs, "get_active_typhoons", cyclone)
+    result = await cs.assess_area_risk("Wakanda")
+    assert result["data_status"] == "empty"
+    assert result["earthquake_risk_level"] is None
+    assert result["typhoon_signal_active"] is None
+    cyclone.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_partial_feed_keeps_usable_events_without_claiming_thirty_days(monkeypatch):
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", AsyncMock(return_value=_feed()[1:]))
+    monkeypatch.setattr(cs, "get_active_typhoons", _empty())
+    monkeypatch.setattr(cs, "get_weather_alerts", _empty())
+    monkeypatch.setattr(cs, "get_volcano_status", _empty())
+    result = await cs.assess_area_risk("Manila", center_lat=14.6, center_lon=121.0, radius_km=5)
+    assert result["recent_earthquakes_30d"] is None
+    assert result["max_magnitude_30d"] is None
+    assert result["earthquake_activity"]["has_full_30_day_window"] is False
+    assert result["earthquake_activity"]["observed_event_count"] == 1
+    assert result["earthquake_activity"]["event_sample"][0]["distance_km"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "area,expires,expected",
+    [
+        ("Batanes", "2026-12-15T21:00:00+08:00", None),
+        ("Manila City", "2026-12-15T21:00:00+08:00", True),
+        ("Manila City", "2026-12-15T19:00:00+08:00", None),
+        ("southern part of Manila City", "2026-12-15T21:00:00+08:00", None),
+    ],
+)
+async def test_wind_signal_must_match_the_place_and_time(monkeypatch, area, expires, expected):
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", AsyncMock(return_value=_feed()))
+    monkeypatch.setattr(cs, "get_weather_alerts", _empty())
+    monkeypatch.setattr(cs, "get_volcano_status", _empty())
+    monkeypatch.setattr(
+        cs,
+        "get_active_typhoons",
+        AsyncMock(
+            return_value=[
+                {
+                    "local_name": "Teststorm",
+                    "bulletin_datetime": "2026-12-15T17:00:00+08:00",
+                    "valid_until": expires,
+                    "bulletin_url": "https://bagong.pagasa.dost.gov.ph/",
+                    "signal_numbers": {area: 1},
+                }
+            ]
+        ),
+    )
+    result = await cs.assess_area_risk("Manila")
+    assert result["typhoon_signal_active"] is expected
+    if expected:
+        assert result["local_wind_signals"][0]["signal_number"] == 1
+        assert result["active_typhoon_name"] == "Teststorm"
+    else:
+        assert result["active_typhoon_name"] is None

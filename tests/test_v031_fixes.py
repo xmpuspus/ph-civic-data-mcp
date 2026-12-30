@@ -15,7 +15,6 @@ from ph_civic_data_mcp.sources.cross_source import _proper_noun_tokens
 from ph_civic_data_mcp.sources.infra import _province_search_terms
 from ph_civic_data_mcp.utils.geo import city_to_coords
 
-
 # --- H1: city_to_coords handles PSGC name shapes -----------------------------
 
 
@@ -136,6 +135,10 @@ async def test_get_weather_alerts_returns_indeterminate_not_a_fabricated_empty(m
 
     monkeypatch.setattr(pagasa, "fetch_with_retry", _fake_fetch)
 
+    async def _unreadable_cap(now):
+        return [], False
+
+    monkeypatch.setattr(pagasa, "fetch_cap_alerts", _unreadable_cap)
     alerts = await pagasa.get_weather_alerts(region="some-unique-region-xyz")
     assert alerts["upstream_error"] is True
     assert alerts["data_status"] == "indeterminate"
@@ -157,7 +160,9 @@ async def test_get_weather_alerts_respects_no_active_warnings(monkeypatch):
         def raise_for_status(self) -> None:
             pass
 
-    page = "<html><body>No Active Warnings</body></html>"
+    page = (
+        '<div class="active-alerts"><div class="no-active-warnings">No Active Warnings</div></div>'
+    )
 
     async def _fake_fetch(*_args, **_kwargs):
         return _FakeResponse(page)

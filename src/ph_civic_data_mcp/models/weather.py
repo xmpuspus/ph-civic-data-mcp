@@ -18,7 +18,7 @@ class DailyForecast(BaseModel):
 
 class WeatherForecast(BaseModel):
     location: str
-    forecast_issued: datetime
+    forecast_issued: datetime | None
     days: list[DailyForecast]
     data_source: Literal["pagasa_api", "open_meteo"]
     data_retrieved_at: datetime
@@ -29,6 +29,6 @@ class Typhoon(BaseModel):
     international_name: str | None = None
     category: str
     max_winds_kph: float | None = None
-    within_par: bool
+    within_par: bool | None
     signal_numbers: dict[str, int]
-    bulletin_datetime: datetime
+    bulletin_datetime: datetime | None

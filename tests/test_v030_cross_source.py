@@ -45,11 +45,11 @@ def _patch_dependencies(monkeypatch):
         ]
 
     async def _quakes(min_magnitude=4.0, limit=50, **_):
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
 
         return [
             {
-                "datetime_pst": datetime.now(timezone.utc).isoformat(),
+                "datetime_pst": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(),
                 "magnitude": 5.4,
                 "location": "12 km NW of Batanes (PHILIPPINES)",
             },
