@@ -20,6 +20,25 @@ Use `psgc_edition` with the code. Historical observations keep the geography
 and reference period of the source table. Add a separate edition before
 claiming that a historical grouping is equivalent to today's boundaries.
 
+## Resolve a name before joining records
+
+The index has 43,768 records across the levels above. Use these calls in an MCP client.
+
+| Question | Tool call | What to check |
+|---|---|---|
+| Which San Juan? | `resolve_ph_location("San Juan")` | Inspect the alternatives. Ask for a parent place before choosing. |
+| Which Barangay 1? | `resolve_ph_location("Barangay 1, Caloocan City")` | The 2026 Q3 code is `1380100001`. |
+| Who is its parent? | `get_location_hierarchy("1380100001")` | Follow the route through Caloocan City to NCR. |
+| Which region covers Bacolod City? | `resolve_ph_location("Bacolod City")` | Look for the Negros Island Region in this edition. |
+
+Store identifiers as strings. Tacloban's correspondence code is `083747000` and its current code is `0831600000`.
+Adding a zero to a legacy code can produce the wrong place. Join records with the published correspondence fields.
+Use the [data notes](local-data.md) to check dates and coverage.
+
+A PSGC match finds an administrative unit. A point forecast or an earthquake radius also needs a known point or explicit coordinates.
+
+## Refresh the bundled edition
+
 For a release refresh, confirm the PSA workbook date and published totals.
 Run the importer from the repository root.
 

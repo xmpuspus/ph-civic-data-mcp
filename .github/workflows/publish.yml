@@ -1,14 +1,11 @@
 # Publish a tagged release to PyPI through trusted publishing (OIDC), then
 # attach build provenance and an SBOM to the GitHub Release.
 #
-# This workflow cannot run until a PyPI maintainer registers the trusted
-# publisher for this repository at https://pypi.org/manage/project/ph-civic-data-mcp/settings/publishing/
-# with workflow name `publish.yml` and environment name `pypi`. Until then,
-# the `id-token: write` exchange gets a 403 from PyPI and the job fails at
-# the upload step. Nothing else in this file needs a secret.
+# The PyPI identity uses workflow publish.yml and environment pypi.
+# See docs/releasing.md for the upload order and checks on an existing version.
 #
-# Triggers on a published GitHub Release, never on a bare tag push, so the
-# release notes and the merge SHA both exist before anything reaches PyPI.
+# A published GitHub release triggers this workflow. A tag push alone
+# starts release-smoke.yml, which checks the package on PyPI.
 # Every action is pinned to a full commit SHA. The tag stays as a trailing
 # comment for Dependabot, which updates both together.
 
@@ -85,9 +82,8 @@ jobs:
       - name: Drop the checksum file, PyPI accepts only sdist and wheel
         run: rm -f dist/SHA256SUMS.txt
 
-      # skip-existing makes this step a no-op when the version is already on
-      # PyPI, so a release cut with twine first (the path v0.7.0 uses while the
-      # trusted publisher is not registered) does not fail here.
+      # The release process can upload with Twine before creating the tag.
+      # Skip files already present on PyPI.
       - name: Upload to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
         with:

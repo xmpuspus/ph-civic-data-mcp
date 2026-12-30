@@ -611,24 +611,23 @@ async def flag_infra_anomalies(
     province: str | None = None,
     min_cost_php: float = 50_000_000,
 ) -> dict:
-    """Flag PhilGEPS infrastructure projects that warrant further review by
-    cross-referencing PHIVOLCS earthquakes and PAGASA typhoon footprints.
+    """Flag infrastructure notices for review using titles, budgets and
+    place names in PHIVOLCS and PAGASA reports.
 
-    This tool emits heuristic anomaly indicators, not accusations. Every
-    flagged item ships with the rule that fired and a disclaimer noting that
-    patterns may have legitimate explanations.
+    Each flagged item includes the rule and its evidence. The response
+    includes one disclaimer for the entire list. Review the original records
+    before drawing conclusions because patterns can have legitimate explanations.
 
     Heuristic rules:
     - duplicate_titles_same_agency: same agency files multiple notices with
       effectively identical titles (case-insensitive) within the window
-    - high_cost_no_published_progress: cost_php exceeds min_cost_php. The
-      PhilGEPS open listing publishes no progress data for ANY notice, so
-      this is a cost-threshold transparency flag, not a project-specific
-      "progress is missing" finding.
-    - hazard_overlap: project location keywords overlap with a recent
-      PHIVOLCS earthquake (>=M4.0 in last 30d) or an active PAGASA typhoon
-      footprint, suggesting urgency or post-disaster reconstruction
-      context. Examples:
+    - high_cost_no_published_progress: cost_php meets or exceeds min_cost_php.
+      The rule also needs missing progress. The current listing omits
+      budgets, so its notices cannot trigger this rule.
+    - hazard_overlap: the title contains a substring from a PHIVOLCS
+      earthquake (M4.0 or higher within 30 days) or a PAGASA wind-signal area.
+      A match can occur within a word. A text match cannot confirm
+      exposure or reconstruction work. Examples:
 
       flag_infra_anomalies()
       flag_infra_anomalies(min_cost_php=100_000_000)
@@ -722,7 +721,7 @@ async def flag_infra_anomalies(
                     "region": project.get("region"),
                     "rule_fired": "high_cost_no_published_progress",
                     "evidence": (
-                        f"approved_budget = ₱{cost:,.0f} exceeds the "
+                        f"approved_budget = ₱{cost:,.0f} meets or exceeds the "
                         f"₱{min_cost_php:,.0f} threshold. Note: the PhilGEPS "
                         "open listing publishes no progress data for any "
                         "notice, so this is a cost-threshold transparency "
@@ -743,8 +742,8 @@ async def flag_infra_anomalies(
                     "region": project.get("region"),
                     "rule_fired": "hazard_overlap",
                     "evidence": (
-                        f"project title overlaps with recent hazard footprint "
-                        f"keywords: {sorted(set(matching_keywords))[:5]}"
+                        "Notice title includes hazard area text, possibly within a word: "
+                        f"{sorted(set(matching_keywords))[:5]}. Check the project site separately."
                     ),
                     "source_url": project.get("source_url"),
                 }

@@ -28,6 +28,8 @@ from typing import Any
 from ph_civic_data_mcp._mcp import mcp
 from ph_civic_data_mcp.sources.psa import (
     _MISSING as PSA_MISSING_MARKERS,
+)
+from ph_civic_data_mcp.sources.psa import (
     PSA_API_BASE,
     PSA_LICENSE,
     PSANotFoundError,
@@ -98,7 +100,7 @@ _ENVELOPE_FIELDS: dict[str, Any] = {
     },
     "validation_error": {
         "type": "boolean",
-        "description": "True when the caller's arguments were rejected before any request.",
+        "description": "True for invalid arguments. Validation can include a metadata request.",
     },
     "note": {"type": "string"},
 }
@@ -799,7 +801,8 @@ async def query_psa_dataset(
 
     On failure: a bad path, a bad max_rows, or a rejected selection (a
     missing dimension, an unknown code, or "all"/"*") sets validation_error
-    true and data_status "invalid_request", before any request goes out. An
+    true and data_status "invalid_request" before the query POST. Checking
+    dimension codes can first require a metadata GET. An
     OpenSTAT outage sets upstream_error true and data_status "unavailable".
     An empty reply, mismatched dimensions, duplicate or unrequested keys,
     or multiple content values per key return "indeterminate" with no rows.

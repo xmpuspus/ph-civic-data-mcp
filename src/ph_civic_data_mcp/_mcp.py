@@ -43,7 +43,8 @@ mcp = FastMCP(
       list_pagasa_advisory_files for the raw advisory/bulletin/stormsurge
       PDF listing
     - PhilGEPS search_procurement and search_infra_projects filter a rolling
-      notice sample. summarize_infra_spending totals published bid ceilings.
+      notice sample. summarize_infra_spending counts notices. The open
+      listing omits bid ceilings, so its budget subtotal is null.
       Distinguish a notice from an award, contract, payment or completion.
       Use get_procurement_award, query_procurement_archive and get_dpwh_project
       for award references, imported historical records and progress evidence.

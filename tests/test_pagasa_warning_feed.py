@@ -180,7 +180,15 @@ async def test_warning_replaces_empty_page_for_equivalent_region_labels(monkeypa
     monkeypatch.setattr(cap, "_download", download)
     try:
         assert await pagasa.get_weather_alerts("0800000000") == []
-        Homepage.text = "<div class='active-alerts'>Warning issued</div>"
+        warning_panel = "<div class='active-alerts'>Warning issued</div>"
+        empty_panel = Homepage.text
+        Homepage.text = empty_panel + empty_panel
+        assert await pagasa.get_weather_alerts("Region 8") == []
+        for panels in (empty_panel + warning_panel, warning_panel + empty_panel):
+            Homepage.text = panels
+            mixed = await pagasa.get_weather_alerts("Region 8")
+            assert [record["identifier"] for record in mixed] == ["warning"]
+        Homepage.text = warning_panel
         for query in ("0800000000", "Region VIII (Eastern Visayas)", "Eastern Visayas", "Region 8"):
             assert [w["identifier"] for w in await pagasa.get_weather_alerts(query)] == ["warning"]
         assert await pagasa.get_weather_alerts("Region VII") == []

@@ -3,7 +3,7 @@
 This reference covers all 47 read-only tools in `ph-civic-data-mcp` 1.0.0.
 Use the source and retrieval fields to trace results. See the
 [response contract](#response-contract) for missing, partial and unavailable
-data.
+data. See [worked examples](README.md) for complete MCP argument objects.
 
 - [PSA OpenSTAT catalog](#psa-openstat-catalog)
 - [PSA curated statistics](#psa-curated-statistics)
@@ -24,9 +24,8 @@ data.
 
 ## PSA OpenSTAT catalog
 
-PSA OpenSTAT publishes roughly 2,900 tables across 27 subjects. The curated
-tools below cover five of them. These four tools reach the rest. Three walk
-the tree level by level. One searches it by keyword.
+Browse the catalog for the current subjects and datasets. Search by keyword to find candidate paths.
+Describe each table before selecting its dimension codes.
 
 ### browse_psa_catalog
 
@@ -76,7 +75,7 @@ numeric or null value per row), `row_count`, `requested_cells`, `truncated`,
 `reference_period`, `disclaimer`.
 
 On failure: a missing dimension, `"all"`, `"*"`, or over 1000 cells returns
-`validation_error: true` before any request goes out.
+`validation_error: true` before the data POST. The server may first fetch metadata to check your choices.
 
 ### search_psa_catalog
 
@@ -102,7 +101,7 @@ Folder depth varies by subject. `1F/FY` reaches tables in two levels.
 |---|---|---|
 | Explicit selection per dimension | Required | PXWeb expands an unnamed dimension to every one of its values. |
 | `"all"` and `"*"` | Rejected | PSA answers a full-cube request with an HTTP 403 from its WAF. |
-| Cells per query | 1000 | Computed before the request goes out. |
+| Cells per query | 1000 | The server counts cells before the data POST. |
 | `max_rows` | 1 to 5000, default 500 | Clamped, never an error. |
 | Path shape | Relative only | A scheme, host, query string, fragment, `..`, or odd character is rejected before any request. |
 
@@ -115,7 +114,9 @@ PSA writes a missing cell as `..`. Those arrive as `null`, never `0`.
 first call after a cold start. That walk can take a few minutes. The index
 then caches for 24 hours, so a later search answers from memory.
 
-### Worked example
+### OpenSTAT example from 6 August 2026
+
+This snapshot shows how to read the response. Catalog counts and dimension codes can change.
 
 ```
 browse_psa_catalog()                      -> 27 subjects, including {"id": "1F", "title": "Poverty"}
@@ -134,7 +135,7 @@ query_psa_dataset("1F/FY/0241F3DF013.px", {
 search_psa_catalog("fertility")           -> matches naming the dataset path and title
 ```
 
-Run live 2026-08-06. The `psa_data_explorer` prompt drives the browse-describe-query
+The `psa_data_explorer` prompt drives the browse-describe-query
 sequence.
 
 ## PSA curated statistics
@@ -279,6 +280,8 @@ Choose `poverty_incidence_pct` for families, `population_poverty_pct`
 for people, or `local_employment_rate_pct` for published annual labor
 markets. Omit `year` for the available history. Read each observation's
 own geography, method, period, source and uncertainty.
+A successful result can carry `partial: true` and `upstream_error: true` if another requested series failed.
+See the [data notes](local-data.md) before comparing places.
 
 Direct PSA poverty estimates and municipal small-area estimates use
 different methods.
@@ -410,7 +413,8 @@ filter on the event's reported location. `limit` caps at 100.
 
 Event times include the Philippine offset where the listing omits it.
 A record can carry `feed_rows_incomplete` when the parser could use
-only part of the listing.
+only part of the listing. If filters remove every usable row from an incomplete feed,
+the tool reports `indeterminate`. Check event times before drawing conclusions about a period.
 
 A fetch or parse failure returns an error envelope. An invalid radius or
 incomplete coordinate set returns `invalid_request`.
@@ -423,10 +427,14 @@ Read a PHIVOLCS bulletin using the link from an earthquake record.
 get_earthquake_bulletin(bulletin_url: str) -> dict
 ```
 
-Returns the event's magnitude, depth, location, local time and any parsed
+Returns the event's `magnitude`, depth, location, local time and any parsed
 intensity reports, along with the bulletin URL. An unreadable bulletin
 returns `indeterminate`. A missing archive page can return `empty`.
-The dedicated PHIVOLCS client permits only allowlisted HTTPS destinations.
+
+Skip records with a null `bulletin_url`. Use the HTTPS link from the listing.
+The tool checks the PHIVOLCS host and HTTPS URL and rejects invalid destinations with `invalid_request`.
+It does not compare the path with a saved list of bulletins.
+A transport failure returns `unavailable`.
 
 ### get_volcano_status
 
@@ -556,7 +564,7 @@ A parsed bulletin has its actual issue time, `valid_until`,
 `bulletin_url`, and any usable named wind signals. An explicit PAGASA
 no-cyclone marker can produce an empty list. Expired or unrecognized
 bulletins produce `indeterminate`. For current warning decisions,
-use the original PAGASA bulletin.
+use the original PAGASA bulletin. The cyclone tool can reuse a response for ten minutes.
 
 ### get_weather_alerts
 
@@ -566,13 +574,22 @@ Read public PAGASA weather warnings and advisories.
 get_weather_alerts(region: str | None = None) -> list[dict] | dict
 ```
 
-The tool reads the official active-warning panel and can read the PAGASA
-CAP alert feed. A usable alert includes its effective and expiry times,
-source URL and affected areas. The tool excludes expired or cancelled
-alerts. A supplied `region` filters by explicit area label or PSGC
-geocode. An empty filtered list means the feed did not include a matching
-record. Unconfirmed warning state returns an error envelope. For decisions
-that affect safety, consult the official warning directly.
+The server reads the PAGASA homepage on every call.
+The tool looks for an explicit empty marker in each active warning panel.
+If it finds panels and all have the marker, it returns an empty list.
+This check only looks for the marker. It cannot detect conflicting text inside the same panel.
+
+If any panel lacks the marker, the tool checks the Common Alerting Protocol (CAP) feed.
+It also checks CAP if the homepage lacks panels or the request fails.
+It excludes expired or cancelled alerts.
+If the tool cannot confirm the warning state, it returns an error envelope.
+
+A published PSGC geocode takes precedence over a text match. With text alone, a shared name can mislead.
+Use `Ilocos Region` for the region. An uncoded Caraga label can also refer to the municipality.
+
+The tool recognizes `Region IV-B` as MIMAROPA. Other spellings can escape the filter.
+An empty filtered list only describes matches in that response.
+Check the [official bulletin](https://bagong.pagasa.dost.gov.ph/) and affected areas before acting.
 
 ### list_pagasa_advisory_files
 
@@ -633,12 +650,12 @@ get_procurement_summary(
 ) -> dict
 ```
 
-Returns: `total_count`, `total_value_php`, `by_mode`, `by_region` (now
-read from the agency string), `top_agencies`, `reference_period`,
-`rules_evaluated`, `rules_not_computable`.
+Read `total_count`, `by_mode`, `by_region`, `top_agencies` and `reference_period` for the sample.
+The region comes from the notice first, then the agency text. `total_value_php` stays null.
+Check `rules_evaluated` and `rules_not_computable`.
 
-On failure: an outage returns `upstream_error: true` with `total_count: 0`
-and every breakdown empty, named in `rules_not_computable`.
+An outage sets `upstream_error: true` and leaves the breakdowns empty.
+The zero in `total_count` then serves as a placeholder. It cannot confirm that the agency published zero notices.
 
 ### search_infra_projects
 
@@ -657,8 +674,10 @@ search_infra_projects(
 ```
 
 Returns: a list, each with `project_id`, `title`, `agency`, `cost_php`
-(null in most records, unpublished by PhilGEPS), `progress_pct`, `status`,
+(null for the current open listing), `progress_pct`, `status`,
 `lat`/`lng`. `limit` caps at 100.
+
+A minimum cost filter excludes notices with unknown budgets.
 
 On failure: an outage returns `upstream_error: true`.
 
@@ -692,13 +711,13 @@ summarize_infra_spending(
 
 Returns: `total_count`, `total_value_php`, `by_category`, `by_region`,
 `top_agencies`, `rules_evaluated`, `rules_not_computable`, `sample_size`,
-`sufficient_for_per_capita`, `coverage_caveat`. The current listing
-does not establish a per-capita rate or full-year expenditures. An
-available amount describes the notice's approved budget. The listing
-does not supply a dependable funding-source breakdown.
+`sufficient_for_per_capita`, `coverage_caveat`. The current listing omits bid ceilings.
+The parser leaves each budget null, so `approved_budget_count` is zero and `total_value_php` is null.
+Use [award details](#get_procurement_award) or [archive records](#query_procurement_archive) for amounts where available.
 
-On failure: an outage returns `upstream_error: true` with every breakdown
-empty, named in `rules_not_computable`.
+The sample cannot support a per-capita rate or a full-year expenditure figure.
+The tool ignores `funding_source` and leaves `by_funding_source` empty.
+An outage sets `upstream_error: true`. Check `rules_not_computable` before using a breakdown.
 
 ### flag_infra_anomalies
 
@@ -715,17 +734,16 @@ flag_infra_anomalies(
 Returns: flagged items, each with the rule that fired
 (`high_cost_no_published_progress`, `hazard_overlap`,
 `duplicate_titles_same_agency`) and the evidence. `high_cost_no_published_progress`
-is a cost-threshold flag. The open listing publishes no progress data for
-any notice.
+needs a bid ceiling at or above `min_cost_php` and missing progress.
+The current listing supplies neither field, so these notices cannot trigger the budget rule.
 
-On failure: an outage in a cross-referenced source returns `upstream_error:
-true` and a warning that identifies the source.
+The `hazard_overlap` rule searches notice titles for place-name text from earthquake or wind-signal data.
+It can match part of a longer word. For example, `Samar` also matches `Samaritan`.
+A text match cannot confirm exposure at the project site. Check the location and the original bulletin separately.
 
-Every flagged item carries the disclaimer: statistical indicators derived from
-public data, and patterns may have legitimate explanations. Present results as
-starting points for investigation, never as evidence of wrongdoing.
-
-The window includes the first page of published notices.
+The response carries one disclaimer for all flagged items. Use these leads to check the records.
+A pattern can have a legitimate explanation. The sample covers the first page of notices.
+Missing location text can lower filtered counts. Check `upstream_error` and warnings for source failures.
 
 ### get_procurement_award
 
@@ -739,8 +757,8 @@ Use the numeric award reference from the public board, such as `"78869"`.
 The record can include the related bid reference, approved budget,
 reported contract amount, award date, contractor or supplier, and
 project location where PhilGEPS publishes those fields. The award amount
-does not establish payment. An HTTP 404 returns `empty`. Unreadable
-details or a mismatched record return `indeterminate`.
+does not prove payment. An HTTP 404 returns `empty`. Unreadable
+details or a mismatched record return `indeterminate`. The detail cache lasts one hour.
 
 ### query_procurement_archive
 
@@ -765,14 +783,19 @@ query_procurement_archive(
 Install the needed [official exports](https://philgeps.gov.ph/CmsHomePages/open-data)
 with `ph-civic-procurement-cache --year 2025`. The command reads published
 files and builds local SQLite indexes. Configure their location with
-`PH_CIVIC_PROCUREMENT_ARCHIVE`. The tool reports missing partitions and
-provides an install command when no requested archive is present.
+`PH_CIVIC_PROCUREMENT_ARCHIVE`.
+
+The tool lists missing partitions. It gives an install command only when it cannot load any requested partition.
+Set `limit` from 1 to 100. See the [worked import](local-data.md#trace-an-award-to-a-project).
+
 A partial result can carry usable rows with `indeterminate` status.
 
 `year` and `quarter` select export files. `event_year` filters
 tender publication or award dates separately. Choose `stage="tender"`
 or `stage="award"` and inspect totals by source system. Sources are
-`"PhilGEPS 1.5"` and `"mPhilGEPS"`. Buyer region and delivery location
+`"PhilGEPS 1.5"` and `"mPhilGEPS"`.
+
+Buyer region and delivery location
 refer to different fields. Delivery location uses the source text.
 Monetary subtotals use decimal PHP strings. Cross-system overlap and
 unpublished or conflicting amounts limit what these figures can support.
@@ -794,7 +817,7 @@ get_dpwh_project(contract_id: str) -> dict
 
 Try `"25DQ0003"`. Returns reported progress and status, contract dates,
 budget, award amount, location and any supplied documents. Check `via`
-for the source used. The BetterGov proxy can supply a fallback.
+for the source used. The BetterGov proxy can supply a fallback. The detail cache lasts one hour.
 
 Check the coordinate verification flag and source warnings before using
 the location. Unpublished dates and vendor payments stay null.
@@ -852,8 +875,9 @@ get_area_profile(
 ```
 
 Give a qualified place or a PSGC code. If several places match, use
-`resolved.alternatives` to ask the user which one they mean. Section
-selection limits provider calls. Choose from `population`, `poverty`
+`resolved.alternatives` to ask the user which one they mean. Choose sections to limit provider calls.
+
+Choose from `population`, `poverty`
 (families), `people` (poverty among people), `local_labor`, `inflation`,
 `labor` (national), `finance`, `hazard`, `weather`, `infra`, and
 `national_reference`. Omit `sections` for all applicable blocks.
@@ -864,10 +888,10 @@ or seismic activity when the place lacks a known reference point.
 Read `observations` for the measured geography, reference period,
 denominator, available uncertainty and source. Read `blocks` and
 `caveats` for missing or skipped sections and upstream errors.
-Useful sub-results can remain available when a sibling fails.
+Useful sub-results can stay available when a sibling fails.
 
 Legacy fields `demographics`, `economy`, `procurement`, `hazard`,
-`weather`, `correlations` and `national_reference` remain available.
+`weather`, `correlations` and `national_reference` stay available.
 The per-100,000 procurement rate stays null. A sample from the rolling
 listing cannot support that rate. Regional CPI and national labor can
 supply context for a local profile. Compare population share or a family
@@ -891,7 +915,7 @@ assess_area_risk(
 Resolve the place by PSGC. Use both coordinates to supply an exact
 earthquake search point. Otherwise the tool uses a known place point
 when available. `earthquake_activity` describes the source window,
-observed count, radius, maximum magnitude and sampled events. The legacy
+event count, radius, largest reported `magnitude` and sampled events. The legacy
 30-day count and maximum stay null if the listing starts within that
 window, has unreadable rows or lacks an event in the last 24 hours.
 
@@ -899,10 +923,18 @@ The last event is a proxy for freshness. The feed does not publish
 a completeness timestamp. The legacy `earthquake_risk_level` stays null. Use the
 `site_hazard_assessment_url` for site exposure.
 
-Local wind signals require a verified publication, effective time and
+Local wind signals need a confirmed publication, effective time and
 area match. A null signal means the tool could not confirm the local
-state. A false signal reports a verified no-active-cyclone state from
-the source at retrieval. Volcano alerts keep national scope. Read
+state.
+
+The tool sets `typhoon_signal_active` to false only when both calls succeed and the cyclone list is empty.
+The returned warnings must also lack any tropical cyclone wind signal (TCWS).
+A TCWS for another province can leave the local value null.
+
+The cyclone list can come from the ten-minute cache. The homepage can give an empty warning result without a CAP request.
+A false value describes those responses. Check the official bulletin before making a safety decision.
+
+Volcano alerts keep national scope. Read
 `blocks` and `caveats` before interpreting a partial result.
 
 ### compare_areas
@@ -938,7 +970,7 @@ reference period.
 
 Use `format="csv"` for the original wide table or
 `format="csv_long"` for one observation per row with provenance and a
-comparability decision. Unknown values remain blank. Invalid arguments
+comparability decision. Unknown values stay blank. Invalid arguments
 return `invalid_request`. Unresolved places still receive a row.
 
 ## Science and open data
@@ -988,8 +1020,9 @@ get_vegetation_index(
 ) -> dict
 ```
 
-Returns: NDVI (-1 to 1) and EVI values over the requested period, at 250m
-resolution, 16-day composite.
+The historical MOD13Q1 product uses 250 m pixels and 16-day composites.
+[NASA ended new Terra observations on 1 December 2026](https://www.earthdata.nasa.gov/data/alerts-outages/new-terra-observations-cease-december-1-2026).
+Check each sample date and both bands. One band can be missing.
 
 On failure: an outage returns `upstream_error: true`.
 
@@ -1015,7 +1048,7 @@ before any upstream call.
 
 Finds Philippine datasets on the Humanitarian Data Exchange (HDX) by
 keyword. Each dataset carries its own license, so read `license_id` before
-reuse.
+reuse. The search cache lasts six hours.
 
 ```python
 search_hdx_datasets(query: str, rows: int = 10) -> dict
@@ -1069,12 +1102,14 @@ edition. `sources` lists source URLs, expected updates, cache TTLs and
 license notes.
 
 `source_health` reports HTTP transport results seen by this process.
-`observation_health` reports checks after validation, last usable
-periods and failures. Both start empty in a fresh process.
+`observation_health` covers validated profile and local data reads in this process.
+It records the last usable periods and failures. Both start empty in a fresh process.
 
 `asof` is the time of this call.
 The legacy `cache_age` field reports per-cache sizes and configured
 TTLs. Check individual responses for observation and retrieval dates.
+
+The server does not use the configured `area_profile` cache. It builds a profile for each request.
 This tool does not query upstream services.
 
 ## Prompts
@@ -1111,8 +1146,8 @@ hazard sub-blocks beside a warning about partial data. Preserve the
 usable rows and qualify the scope. Older tools may use `upstream_error`
 or `validation_error` without a status. Check `caveats` as well.
 
-Use `source_url` and the table, rows, and page fields where provided.
-Use `data_retrieved_at` for when the system read or served a source.
+Use `source_url` and the table, rows, and page fields when available.
+`data_retrieved_at` describes retrieval or assembly. Cached responses can keep an earlier time.
 Use the reference period for when the estimate applies. Warning validity,
 published update time and cache settings describe different conditions.
 Keep unknown and censored values separate from a published zero.

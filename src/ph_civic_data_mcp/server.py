@@ -21,7 +21,7 @@ SOURCE_CATALOG: list[dict] = [
     {
         "source": "PSA local statistics",
         "source_url": "https://psa.gov.ph/statistics/poverty",
-        "freshness": "Bundled 2025 poverty report and selected annual LFS releases for 2024 and 2025",
+        "freshness": "Bundled 2025 poverty report and selected 2024 and 2025 annual LFS data",
         "cache_ttl_seconds": 0,
         "license": "PSA, CC BY 4.0 unless indicated",
     },
@@ -49,15 +49,15 @@ SOURCE_CATALOG: list[dict] = [
     {
         "source": "PhilGEPS archives and awards",
         "source_url": "https://www.philgeps.gov.ph/",
-        "freshness": "Awards on request, quarter files from locally installed snapshots",
+        "freshness": "Award details cached for 1 h, locally installed exports by quarter",
         "cache_ttl_seconds": 0,
         "license": "PhilGEPS public data, see source terms",
     },
     {
         "source": "DPWH projects",
         "source_url": "https://transparency.dpwh.gov.ph/",
-        "freshness": "Project progress as published by the source",
-        "cache_ttl_seconds": 0,
+        "freshness": "The project response omits the date of the progress observation",
+        "cache_ttl_seconds": 3600,
         "license": "DPWH and BetterGov, see source terms",
     },
     {
@@ -84,7 +84,7 @@ SOURCE_CATALOG: list[dict] = [
     {
         "source": "PAGASA typhoons",
         "source_url": "https://bagong.pagasa.dost.gov.ph/",
-        "freshness": "Bulletin every 3-6 hours when storms are active",
+        "freshness": "Cyclone bulletins cached for 10 min. Weather alerts recheck the homepage.",
         "cache_ttl_seconds": 600,
         "license": "Public — PAGASA bulletin pages",
     },
@@ -112,12 +112,9 @@ SOURCE_CATALOG: list[dict] = [
     {
         "source": "Area profile (auto-stitch)",
         "source_url": "https://openstat.psa.gov.ph/PXWeb/api/v1/en/",
-        "freshness": (
-            "Composed live from PSGC + PSA + PhilGEPS + PHIVOLCS + PAGASA; "
-            "each block carries its own reference period"
-        ),
-        "cache_ttl_seconds": 3600,
-        "license": "Public — PSA OpenSTAT, PSGC, PhilGEPS, PHIVOLCS, PAGASA",
+        "freshness": "Built per request. Each section uses its own source period and cache.",
+        "cache_ttl_seconds": 0,
+        "license": "See each source, including COA via BetterGov for financial statements",
     },
     {
         "source": "NASA POWER",
@@ -143,7 +140,7 @@ SOURCE_CATALOG: list[dict] = [
     {
         "source": "NASA MODIS NDVI",
         "source_url": "https://modis.ornl.gov/rst/api/v1/",
-        "freshness": "16-day composite, ~14-day latency",
+        "freshness": "Historical 16-day composites. Terra observations ended on 1 December 2026.",
         "cache_ttl_seconds": 86400,
         "license": "Public domain (NASA / ORNL)",
     },
@@ -171,7 +168,7 @@ SOURCE_CATALOG: list[dict] = [
     {
         "source": "HDX",
         "source_url": "https://data.humdata.org/api/3/action/package_search",
-        "freshness": "Per-dataset metadata_modified; the catalog is searched fresh each query",
+        "freshness": "Per-dataset metadata_modified. Repeat searches can use cached results.",
         "cache_ttl_seconds": 21600,
         "license": "HDX (Humanitarian Data Exchange) CKAN API, per-dataset license",
     },
@@ -202,7 +199,7 @@ SOURCE_CATALOG: list[dict] = [
     {
         "source": "COMELEC 2025 election results",
         "source_url": "https://2025electionresults.comelec.gov.ph",
-        "freshness": "Archive frozen 2025-05-16 10:00:09 AM; a fixed public record, not a live feed",
+        "freshness": "Archive frozen 2025-05-16 10:00:09 AM",
         "cache_ttl_seconds": 86400,
         "license": "Public, COMELEC 2025 election results archive",
     },
@@ -263,6 +260,7 @@ async def get_data_freshness() -> dict:
             "asof is the probe time. cache_age reports sizes and configured TTLs, "
             "not entry ages. source_health tracks HTTP transport. observation_health "
             "records validated profile and local data reads in this process. "
+            "The area_profile cache is unused. Profiles are assembled on each call. "
             "Upstream freshness varies independently of our cache window. "
             "Call this tool to confirm the running server version when "
             "debugging agent behaviour."
@@ -339,7 +337,7 @@ def infra_accountability_scan(area: str) -> str:
         "or summarize_infra_spending for a region. Use flag_infra_anomalies "
         "only with its supported geographic filter. "
         "Treat flags as prompts for review and include the disclaimer and source_url. "
-        "Label notice amounts as bid ceilings and report the window. Check "
+        "Report the sample window. The open listing omits bid ceilings. Check "
         "query_procurement_archive for coverage, then get_procurement_award for an "
         "award reference and get_dpwh_project for a verified contract ID. "
         "Keep payments unknown without a payment record."
@@ -402,8 +400,8 @@ def _register_tools() -> None:
         return
     _TOOLS_REGISTERED = True
 
-    # Imported here, not at module top, so each source module can do
-    # `from ph_civic_data_mcp.server import mcp` without a circular import.
+    # Sources register on the shared instance from _mcp. Importing server
+    # from a source would re-enter registration during module initialization.
     from ph_civic_data_mcp.sources import (
         allocations,  # noqa: F401
         autostitch,  # noqa: F401
@@ -446,11 +444,8 @@ _register_tools()
 
 
 if __name__ == "__main__":
-    # When run as `python -m ph_civic_data_mcp.server`, Python loads this file twice
-    # (once as __main__, once as ph_civic_data_mcp.server) which creates two FastMCP
-    # instances. Tool decorators register against the ph_civic_data_mcp.server instance
-    # while __main__ runs its own empty instance. Re-route through the proper module
-    # so the console script path and `-m` invocation both register tools correctly.
+    # Use the console entry point for module execution too. Both paths
+    # share the same FastMCP instance from _mcp.
     from ph_civic_data_mcp.server import main as _main
 
     _main()

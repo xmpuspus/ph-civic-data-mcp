@@ -1,18 +1,19 @@
-# Latent bugs found but not fixed in v0.6.0
+# Historical defect register
 
-> Items 1, 4 and 8 were fixed during the review rounds and are marked below.
-> Items 12 to 16 came from rounds 5 and 6. v0.6.1 fixed items 2, 3, 5, 7 and
-> 21. Everything else still stands.
+The numbered findings below preserve the original 0.6 to 0.8 reviews and their dates.
+The labels describe findings at the time of each review. Reproduce an issue on the target version before treating it as open.
+See the [changelog](../CHANGELOG.md) and [current response contract](tool-reference.md#response-contract).
 
-Found by an adversarial and a cross-model review of the v0.6.0 branch on
-2026-08-06. Every item here predates that branch, so none of them ship as a
-v0.6.0 regression. They are logged rather than bundled, because widening a
-release PR to cover unrelated code is how a release stops being reviewable.
+## What changed by 1.0.0
 
-Each one shares a single shape: a fail-soft path turns an upstream failure into
-a normal-looking answer. That contradicts the failure-envelope contract in
-CLAUDE.md, which v0.5.0 applied to list tools but never swept through the
-single-value tools.
+- Item 17. [NASA POWER](../src/ph_civic_data_mcp/sources/nasa_power.py) checks calendar dates.
+- Items 22 and 24. [PAGASA](../src/ph_civic_data_mcp/sources/pagasa.py) reads the homepage again and rejects unreadable forecast days.
+- Item 23. [PSGC](../src/ph_civic_data_mcp/sources/psgc.py) now reads a bundled edition.
+- Item 28. [IBTrACS](../src/ph_civic_data_mcp/sources/ibtracs.py) rejects infinite wind values.
+- Item 29. The [release guide](releasing.md) explains the tag and PyPI timing.
+- Item 30 describes a particular Docker Desktop version. Check your runtime before applying the workaround.
+
+The other entries keep their original status pending a fresh check.
 
 ## 1. FIXED in v0.6.0. A malformed population cell becomes a population of zero
 
@@ -59,17 +60,17 @@ holds the adversarial cases.
 a null level. An agent cannot tell "alert level unknown" from "alert level not
 published".
 
-Severity: medium, and it sits on a hazard tool.
+This medium-severity defect affects a hazard tool.
 
-Fixed: `_fetch_volcano_alert` returns a third value naming the failure, and
+Fixed: `_fetch_volcano_alert` returns a third value that describes the failure, and
 the entry it produces carries `upstream_error` and a `caveats` entry instead
 of a silent null.
 
 ## 4. FIXED in v0.6.0. A subsistence-table outage becomes a null statistic
 
 `sources/psa.py`, in `get_poverty_stats`. When subsistence discovery fails, the
-result carries `subsistence_incidence_pct: null` and no `caveats` entry names
-the failure, and the whole response caches for 24h. v0.6.0 logs the failure to
+result carries `subsistence_incidence_pct: null` and omits the failure from
+`caveats`. The cache keeps the whole response for 24 hours. v0.6.0 logs the failure to
 stderr but still does not surface it to the caller.
 
 Severity: low. The poverty figure beside it is correct.
@@ -114,7 +115,7 @@ hardcodes a vintage when the label does not parse.
 Severity: low, but it is a fabricated reference period.
 
 Fixed: `_year_from_label` returns None and the tool returns an envelope rather
-than publish a year nobody measured.
+than report an unsupported year.
 
 ## 9. FIXED in v0.7.0. PAGASA: the list-response fallback is unreachable
 
@@ -151,15 +152,15 @@ Severity: high. It publishes a wrong vintage silently. Predates v0.4.0.
 
 `sources/psa.py`, in `get_inflation_stats`. The year loop walks backwards and
 returns the first year that answers, labelling it the latest available result.
-A transient failure on the newest year therefore reports an older month as
+A transient failure on the newest year can report an older month as
 current.
 
 Severity: high, same class as 12.
 
 ## 14. The national lookup substitutes the first regional value
 
-`sources/psa.py`, in `_find_geo_value`. With `region=None` and no PHILIPPINES
-entry in the metadata, it returns `values[0]`, which is whatever sits first.
+`sources/psa.py`, in `_find_geo_value`. If `region=None` and the metadata
+omits PHILIPPINES, the function returns the first entry, `values[0]`.
 
 Severity: medium. Only metadata drift reaches it.
 
@@ -200,7 +201,7 @@ reports a null value on the success path and caches for 24 hours.
 
 Severity: medium, same fail-soft class as the rest of this list.
 
-## 20. Curated-table discovery has no single-flight guard
+## 20. Concurrent calls repeat curated-table discovery
 
 `sources/psa.py`, in `_pick_latest_table`. v0.6.0 added single-flight to
 `_browse` and to the catalog metadata fetch, but concurrent cold calls to the
@@ -216,13 +217,13 @@ rather than reporting the unexpected type.
 Severity: low.
 
 Fixed. The value rounds to the nearest whole person, and a `caveats` entry
-names the non-integral cell.
+shows the non-integral cell.
 
 ## 22. The PAGASA homepage no longer carries the "No Active Warnings" marker
 
 Found 2026-09-04 while v0.7.0 made `get_weather_alerts` return an empty list
 only on that explicit marker. A live fetch of `bagong.pagasa.dost.gov.ph`
-shows no such phrase, only El Niño and La Niña advisories inside embedded
+did not show that phrase. The page showed El Niño and La Niña advisories inside embedded
 JSON and alert names in the nav menu. So on a normal day the tool now
 returns `data_status: "indeterminate"`, which is honest but rarely useful.
 
@@ -313,14 +314,3 @@ with an S3-style XML body, `<Error><Code>AccessDenied</Code>`. The check
 looks for the substring anywhere in the body, so an infrastructure 403 page
 that happens to carry the word reads as `invalid_request` instead of
 `unavailable`. Parse the XML and match the `Code` element instead.
-
-## Suggested order
-
-1, then 10, then 2, then 6 and 7 together, then 3 and 5, then 4, 8, 9 and 11.
-Items 1, 8 and 10 are data-integrity defects and should lead. Item 2 is the
-only one with a security shape.
-
-Items 9, 10 and 11 came from the second cross-model pass on 2026-08-06.
-Items 12 to 16 came from rounds 5 and 6, 17 and 18 from round 8, and 19 to
-21 from round 9, the same day. Nine review rounds ran against this branch. 12 and 13 are the most
-urgent of the whole list: both publish a wrong vintage without saying so.

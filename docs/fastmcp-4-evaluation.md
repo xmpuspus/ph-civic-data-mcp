@@ -1,13 +1,14 @@
-# FastMCP 4 is safe to adopt later, and v0.7.0 stays on 3.x
+# FastMCP 4 migration review from September 2026
 
-Checked 2026-09-03 against the v4.0.0 release notes and the official
-migration guide. FastMCP 4.0.2 is current. This project runs 3.4.7 and
-pins `fastmcp>=3.0.0,<4.0.0`.
+The 1.0.0 server uses FastMCP 4. The [project dependencies](../pyproject.toml) set the floor at 4.2.12.
+The [lockfile](../uv.lock) records MCP 2.3.0 and both HTTP clients, `httpx` and `httpx2`.
+Use the [maintainer guide](maintainers.md) for current checks.
 
-Verdict: stay on 3.x for v0.7.0. Adopt 4.x in v0.8.0 or later. The project
-uses none of the removed or changed APIs (sampling, elicitation, background
-tasks, legacy Client syntax). One hard prerequisite exists: the pydantic
-floor. One conditional item exists: the httpx to httpx2 transition.
+## Review scope on 3 September 2026
+
+The review compared FastMCP 3.4.7 with the 4.0.0 migration guide and 4.0.2 release.
+The tables and migration steps below describe the code at that date.
+The team kept 3.x for 0.7.0 and deferred the migration.
 
 ## Nine of ten breaking changes do not touch this project
 
@@ -16,7 +17,7 @@ floor. One conditional item exists: the httpx to httpx2 transition.
 | Server sampling and roots removed | Release notes v4.0.0, "Remove server-initiated sampling and roots" | No | No `ctx.sample()` or `ctx.list_roots()` in `src/` |
 | `ctx.elicit()` deprecated | Migration guide, section 5 | No | No `ctx.elicit()` in `src/` |
 | Deprecated 3.x shims removed | Migration guide, section 2 | No | Only `from fastmcp import FastMCP` in `src/ph_civic_data_mcp/_mcp.py` |
-| snake_case field bridge | Migration guide, section 1 | No | Tools return `.model_dump(mode="json")` dicts, no camelCase access |
+| snake_case field bridge | Migration guide, section 1 | No | Tools return `.model_dump(mode="json")` dicts and do not read camelCase fields |
 | Background tasks moved to `fastmcp-tasks` | Migration guide, section 6 | No | No `task=` on any `@mcp.tool` |
 | `Client("string")` deprecated | Migration guide, section 3 | No | Tests use `Client(mcp)` only, in `tests/test_psa_catalog.py` |
 | Module relocations (proxy, openapi) | Migration guide, section 2 | No | Only `FastMCP` is imported |
@@ -27,8 +28,7 @@ floor. One conditional item exists: the httpx to httpx2 transition.
 ## The pydantic floor is the only code change a migration needs
 
 `uv.lock` already resolves pydantic 2.13.2, so raising the floor in
-`pyproject.toml` from `>=2.0.0` to `>=2.12.0` is a one-line change with no
-resolver risk.
+`pyproject.toml` from `>=2.0.0` to `>=2.12.0` takes one line. The locked version already meets that floor.
 
 The httpx item is conditional. FastMCP 4 switched its own HTTP client to
 httpx2. This project's `httpx` imports are its own dependency, not FastMCP's,
@@ -50,11 +50,9 @@ contract, and import-time registration all work the same in 4.x.
    pins the tool count across four import paths, so it catches a silent
    registration change first.
 
-## Recommendation
+## Decision
 
-Ship v0.7.0 on FastMCP 3.4.7. Open the FastMCP 4 migration as its own small
-pull request in v0.8.0. The change is low risk and low effort, and it does
-not block any feature work today.
+The review recommended a separate change after 0.7.0. The [changelog](../CHANGELOG.md) records the upgrade.
 
 Sources: https://github.com/jlowin/fastmcp/releases/tag/v4.0.0 and
 https://gofastmcp.com/getting-started/upgrading/from-fastmcp-3

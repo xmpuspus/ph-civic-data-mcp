@@ -100,11 +100,14 @@ async def test_flag_duplicate_titles_fires():
 
 @pytest.mark.asyncio
 async def test_flag_hazard_overlap_fires():
-    """Bridge in batanes should overlap quake hazard footprint ('batanes')."""
+    """A title match alone cannot place an NCR agency's project at a quake site."""
     result = await cs.flag_infra_anomalies()
     hazard_flags = [f for f in result["flagged"] if f["rule_fired"] == "hazard_overlap"]
     assert hazard_flags
     assert any("batanes" in f["title"].lower() for f in hazard_flags)
+    bridge = next(f for f in hazard_flags if f["project_id"] == "P-003")
+    assert "batanes" in bridge["evidence"] and "title" in bridge["evidence"]
+    assert "Check the project site" in bridge["evidence"]
 
 
 @pytest.mark.asyncio
