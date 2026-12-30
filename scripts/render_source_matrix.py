@@ -25,7 +25,9 @@ WHAT_IT_GIVES: dict[str, str] = {
     "PHIVOLCS volcanoes": "Alert level and bulletin per monitored volcano",
     "PAGASA forecast": "10-day weather forecast, with an Open-Meteo fallback",
     "PAGASA typhoons": "Active typhoon bulletins and weather alerts",
-    "PhilGEPS notices / infra": "Procurement notices, the infra subset, bid ceilings",
+    "PhilGEPS notices / infra": (
+        "Sampled notices and infrastructure counts. The open listing omits bid ceilings."
+    ),
     "PSA OpenSTAT": "Population, poverty, CPI, labor, health, and the full statistical catalog",
     "Area profile (auto-stitch)": "Place profile with optional sections and sourced figures",
     "NASA POWER": "Daily solar irradiance and climate at any point",

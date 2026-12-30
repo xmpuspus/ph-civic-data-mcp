@@ -430,7 +430,9 @@ get_earthquake_bulletin(bulletin_url: str) -> dict
 Returns the event's `magnitude`, depth, location, local time and any parsed
 intensity reports, along with the bulletin URL. An unreadable bulletin
 returns `indeterminate`. A missing archive page can return `empty`.
-Use the HTTPS link from the listing. The tool rejects other destinations with `invalid_request`.
+
+Use the HTTPS link from the listing. The tool checks the PHIVOLCS host and HTTPS URL and rejects invalid destinations with `invalid_request`.
+It does not compare the path with a saved list of bulletins.
 A transport failure returns `unavailable`.
 
 ### get_volcano_status
@@ -671,8 +673,10 @@ search_infra_projects(
 ```
 
 Returns: a list, each with `project_id`, `title`, `agency`, `cost_php`
-(null in most records, unpublished by PhilGEPS), `progress_pct`, `status`,
+(null for the current open listing), `progress_pct`, `status`,
 `lat`/`lng`. `limit` caps at 100.
+
+A minimum cost filter excludes notices with unknown budgets.
 
 On failure: an outage returns `upstream_error: true`.
 
@@ -706,7 +710,10 @@ summarize_infra_spending(
 
 Returns: `total_count`, `total_value_php`, `by_category`, `by_region`,
 `top_agencies`, `rules_evaluated`, `rules_not_computable`, `sample_size`,
-`sufficient_for_per_capita`, `coverage_caveat`. The tool sums reported bid ceilings in `total_value_php`.
+`sufficient_for_per_capita`, `coverage_caveat`. The current listing omits bid ceilings.
+The parser leaves each budget null, so `approved_budget_count` is zero and `total_value_php` is null.
+Use [award details](#get_procurement_award) or [archive records](#query_procurement_archive) for amounts where available.
+
 The sample cannot support a per-capita rate or a full-year expenditure figure.
 The tool ignores `funding_source` and leaves `by_funding_source` empty.
 An outage sets `upstream_error: true`. Check `rules_not_computable` before using a breakdown.
@@ -726,7 +733,8 @@ flag_infra_anomalies(
 Returns: flagged items, each with the rule that fired
 (`high_cost_no_published_progress`, `hazard_overlap`,
 `duplicate_titles_same_agency`) and the evidence. `high_cost_no_published_progress`
-uses a bid ceiling at or above `min_cost_php`. The listing does not report progress.
+needs a bid ceiling at or above `min_cost_php` and missing progress.
+The current listing supplies neither field, so these notices cannot trigger the budget rule.
 
 The `hazard_overlap` rule searches notice titles for place-name text from earthquake or wind-signal data.
 It can match part of a longer word. For example, `Samar` also matches `Samaritan`.
@@ -1099,6 +1107,8 @@ It records the last usable periods and failures. Both start empty in a fresh pro
 `asof` is the time of this call.
 The legacy `cache_age` field reports per-cache sizes and configured
 TTLs. Check individual responses for observation and retrieval dates.
+
+The server does not use the configured `area_profile` cache. It builds a profile for each request.
 This tool does not query upstream services.
 
 ## Prompts

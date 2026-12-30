@@ -100,7 +100,7 @@ _ENVELOPE_FIELDS: dict[str, Any] = {
     },
     "validation_error": {
         "type": "boolean",
-        "description": "True when the caller's arguments were rejected before any request.",
+        "description": "True for invalid arguments. Validation can include a metadata request.",
     },
     "note": {"type": "string"},
 }

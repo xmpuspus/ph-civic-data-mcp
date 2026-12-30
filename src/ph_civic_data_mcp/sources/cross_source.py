@@ -622,11 +622,11 @@ async def flag_infra_anomalies(
     - duplicate_titles_same_agency: same agency files multiple notices with
       effectively identical titles (case-insensitive) within the window
     - high_cost_no_published_progress: cost_php meets or exceeds min_cost_php.
-      The public listing omits progress for every notice. This flag only
-      checks the bid ceiling.
-    - hazard_overlap: the title contains a place-name token from a PHIVOLCS
+      The rule also needs missing progress. The current listing omits
+      budgets, so its notices cannot trigger this rule.
+    - hazard_overlap: the title contains a substring from a PHIVOLCS
       earthquake (M4.0 or higher within 30 days) or a PAGASA wind-signal area.
-      Check the project location separately. A text match cannot confirm
+      A match can occur within a word. A text match cannot confirm
       exposure or reconstruction work. Examples:
 
       flag_infra_anomalies()
@@ -742,7 +742,7 @@ async def flag_infra_anomalies(
                     "region": project.get("region"),
                     "rule_fired": "hazard_overlap",
                     "evidence": (
-                        "Notice title matches place names in hazard reports: "
+                        "Notice title includes hazard area text, possibly within a word: "
                         f"{sorted(set(matching_keywords))[:5]}. Check the project site separately."
                     ),
                     "source_url": project.get("source_url"),

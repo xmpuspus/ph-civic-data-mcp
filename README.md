@@ -123,7 +123,7 @@ Regional inflation describes a region. Use the published location and period in 
 ### Follow contracts and local accounts
 
 - Search the current sample of bid notices with `search_procurement` or `search_infra_projects`.
-- Check the budget ceiling on those notices with `summarize_infra_spending`.
+- Count sampled notices with `summarize_infra_spending`. For a budget, check the award or quarterly export.
 - Read an award with `get_procurement_award("78869")`.
 - Look up a contract with `get_dpwh_project("25DQ0003")`. Check the date of the progress report.
 - Read local financial statements with `get_lgu_finances("Tacloban", year=2025)`.
@@ -293,7 +293,7 @@ DPWH detail responses can stay in memory for one hour. The server builds each pr
 | PHIVOLCS volcanoes | Alert level and bulletin per monitored volcano | Daily bulletins per active volcano | 30 min | Public, PHIVOLCS public bulletin pages |
 | PAGASA forecast | 10-day weather forecast, with an Open-Meteo fallback | Issued twice daily; Open-Meteo updates hourly | 1 h | Open-Meteo CC-BY 4.0 / PAGASA terms |
 | PAGASA typhoons | Active typhoon bulletins and weather alerts | Cyclone bulletins cached for 10 min. Weather alerts recheck the homepage. | 10 min | Public, PAGASA bulletin pages |
-| PhilGEPS notices / infra | Procurement notices, the infra subset, bid ceilings | Latest ~100 bid notices, refreshed every 6h | 6 h | Public, PhilGEPS open notice listing |
+| PhilGEPS notices / infra | Sampled notices and infrastructure counts. The open listing omits bid ceilings. | Latest ~100 bid notices, refreshed every 6h | 6 h | Public, PhilGEPS open notice listing |
 | PSA OpenSTAT | Population, poverty, CPI, labor, health, and the full statistical catalog | Per-table vintage. Population: 2024 Census of Population (reference date 2024-07-01), with 2010, 2015 and 2020 by year. Family poverty incidence: see reference_year in the full-year result. CPI/inflation: latest published month (lagged). Labor Force Survey: monthly, annual summary preferred within the latest available year. Health (1D): per-indicator. | 24 h | PSA Open Data terms |
 | Area profile (auto-stitch) | Place profile with optional sections and sourced figures | Built per request. Each section uses its own source period and cache. | See source | See each source, including COA via BetterGov for financial statements |
 | NASA POWER | Daily solar irradiance and climate at any point | Daily, ~3-day latency | 24 h | Public domain (NASA) |
