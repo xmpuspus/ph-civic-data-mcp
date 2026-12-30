@@ -206,6 +206,69 @@ async def test_partitions_count_references_once_and_omit_unpublished_amounts(mon
     assert tender["results"][0]["award_references"] == ["273"]
 
 
+async def test_tender_keeps_requested_award_when_source_rows_are_truncated(monkeypatch, tmp_path):
+    monkeypatch.setenv("PH_CIVIC_PROCUREMENT_ARCHIVE", str(tmp_path))
+    _build_partition(
+        tmp_path,
+        "mPhilGEPS",
+        1,
+        [
+            *[_record(award="NULL", item_code=str(i)) for i in range(1, 7)],
+            _record(award="273", item_code="7"),
+        ],
+    )
+
+    result = await archive.query_procurement_archive(
+        2025, 1, award_reference="273", source_system="mPhilGEPS"
+    )
+
+    assert result["data_status"] == "success"
+    tender = result["results"][0]
+    assert tender["bid_reference"] == "101"
+    assert tender["award_references"] == ["273"]
+    assert tender["source_records_truncated"] is True
+    assert len(tender["source_records"]) == 6
+    assert any(
+        row["award_reference"] == "273" and row["source_item_code"] == "7"
+        for row in tender["source_records"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("system", "status"),
+    [("PhilGEPS 1.5", "Updated"), ("mPhilGEPS", "Updated/NTP Issued")],
+)
+async def test_updated_award_reports_source_amount_outside_subtotal(
+    monkeypatch, tmp_path, system, status
+):
+    monkeypatch.setenv("PH_CIVIC_PROCUREMENT_ARCHIVE", str(tmp_path))
+    _build_partition(
+        tmp_path,
+        system,
+        1,
+        [
+            _record(
+                bid="11294981", award="5450437", award_status=status, award_amount="65712491.78"
+            ),
+            _record(bid="102", award="274", award_amount="70.00"),
+        ],
+    )
+
+    result = await archive.query_procurement_archive(2025, 1, stage="award", source_system=system)
+
+    assert result["data_status"] == "success"
+    updated = next(row for row in result["results"] if row["award_reference"] == "5450437")
+    assert updated["award_status"] == status
+    assert updated["source_contract_amount_php"] == "65712491.78"
+    assert updated["reported_award_contract_amount_php"] is None
+    assert updated["amount_included_in_subtotal"] is False
+    assert updated["amount_excluded_reason"] == "The source status is outside the subtotal rules."
+    totals = result["totals_by_source"][system]
+    assert totals["amounts_included"] == 1
+    assert totals["amounts_withheld"] == 1
+    assert totals["observed_amount_subtotal_php"] == "70.00"
+
+
 async def test_partial_partition_media_and_real_geography_limits(monkeypatch, tmp_path):
     monkeypatch.setenv("PH_CIVIC_PROCUREMENT_ARCHIVE", str(tmp_path))
     _build_partition(
@@ -246,6 +309,7 @@ async def test_conflicting_amounts_withhold_amount_and_keep_source_rows(monkeypa
     found = result["results"][0]
     assert found["amount_conflict"] is True
     assert found["reported_award_contract_amount_php"] is None
+    assert found["source_contract_amount_php"] is None
     assert len(found["source_records"]) == 2
     assert result["totals_by_source"]["mPhilGEPS"]["observed_amount_subtotal_php"] is None
 

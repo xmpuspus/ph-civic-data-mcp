@@ -84,6 +84,7 @@ OPTIONAL_FIELDS = {"buyer_region", "buyer_province", "buyer_city"}
 
 ROW_COLUMNS = ", ".join(COLUMNS)
 EXPLICIT_AWARD = {"awarded", "posted/published", "published", "posted", "award notice"}
+UPDATED_AWARD = {"updated", "updated/ntp issued"}
 ARCHIVE_NOTE = (
     "The export quarter indexes the source files. Bid publication, award and payment are "
     "different events. Event dates can fall outside the source partition."
@@ -509,16 +510,28 @@ def _money_string(cents: int) -> str:
     return f"{cents // 100}.{cents % 100:02d}"
 
 
-def _matching_rows(db: sqlite3.Connection, partitions: list, stage: str, record: dict) -> list:
+def _matching_rows(
+    db: sqlite3.Connection,
+    partitions: list,
+    stage: str,
+    record: dict,
+    requested_award: str | None,
+) -> list:
     key = "award" if stage == "award" else "bid"
+    order = "record_number"
+    params = [record["reference"]]
+    if stage == "tender" and requested_award is not None:
+        # Keep evidence of why the search selected this tender within the row limit.
+        order = "(award = ?) DESC, record_number"
+        params.append(requested_award)
     output = []
     for alias, manifest in partitions:
         if manifest["source_system"] != record["system"]:
             continue
         entries = db.execute(
             f"SELECT record_number, bid, award, item_code FROM {alias}.rows "
-            f"WHERE {key} = ? ORDER BY record_number LIMIT 6",
-            (record["reference"],),
+            f"WHERE {key} = ? ORDER BY {order} LIMIT 6",
+            params,
         )
         output.extend(
             {
@@ -534,8 +547,14 @@ def _matching_rows(db: sqlite3.Connection, partitions: list, stage: str, record:
     return output
 
 
-def _write_record(db: sqlite3.Connection, partitions: list, stage: str, record: dict) -> dict:
-    sources = _matching_rows(db, partitions, stage, record)
+def _write_record(
+    db: sqlite3.Connection,
+    partitions: list,
+    stage: str,
+    record: dict,
+    requested_award: str | None,
+) -> dict:
+    sources = _matching_rows(db, partitions, stage, record, requested_award)
     is_award = stage == "award"
     cents = record.pop(f"{stage}_amount")
     system = record.pop("system")
@@ -553,6 +572,20 @@ def _write_record(db: sqlite3.Connection, partitions: list, stage: str, record: 
         record["award_references"] = sorted(
             {src["award_reference"] for src in sources if src.get("award_reference")}
         )
+    else:
+        updated_amount = (
+            cents is not None
+            and not any(consistency.values())
+            and _award_status(record) in UPDATED_AWARD
+        )
+        record["source_contract_amount_php"] = (
+            _money_string(cents)
+            if cents is not None and (supports_total or updated_amount)
+            else None
+        )
+        record["amount_excluded_reason"] = (
+            "The source status is outside the subtotal rules." if updated_amount else None
+        )
     amount_key = (
         "reported_award_contract_amount_php" if is_award else "approved_budget_for_contract_php"
     )
@@ -569,13 +602,16 @@ def _write_record(db: sqlite3.Connection, partitions: list, stage: str, record: 
     }
 
 
+def _award_status(record: dict) -> str:
+    return str(record.get("award_status") or "").strip().casefold()
+
+
 def _usable_amount(stage: str, conflicts: dict, record: dict) -> bool:
     if any(conflicts.values()):
         return False
     if stage == "tender":
         return True
-    status = str(record.get("award_status") or "").strip().casefold()
-    return status in EXPLICIT_AWARD and bool(record.get("award_date"))
+    return _award_status(record) in EXPLICIT_AWARD and bool(record.get("award_date"))
 
 
 def _query(
@@ -700,7 +736,7 @@ def _query(
             else:
                 bucket["amounts_withheld"] += 1
             if len(results) < limit:
-                results.append(_write_record(db, partitions, stage, item))
+                results.append(_write_record(db, partitions, stage, item, filters["award"]))
         for bucket in counts.values():
             cents = bucket.pop("sum_centavos")
             bucket["observed_amount_subtotal_php"] = (

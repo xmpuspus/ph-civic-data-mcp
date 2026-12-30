@@ -334,7 +334,7 @@ async def search_infra_projects(
 
     Args:
         keyword: Title/agency substring (e.g. 'flood control', 'bridge').
-        region: PH region filter (partial match against agency text).
+        region: Procuring agency region from the notice or agency name.
         province: Province name filter (partial match).
         year: Filter publish date to this calendar year. Excludes records
               with no publish date, so a year filter never returns an
@@ -384,7 +384,7 @@ async def search_infra_projects(
 
         if kw_lc and kw_lc not in title and kw_lc not in agency:
             continue
-        if region_lc and not _matches_region(region_lc, record_region, agency, title):
+        if region_lc and not _matches_region(region_lc, record_region, agency):
             continue
         if province_lc:
             haystack = f"{title} {agency} {record_region}"
@@ -545,7 +545,7 @@ async def summarize_infra_spending(
     error in caveats. No validation_error path exists.
 
     Args:
-        region: PH region filter (partial match).
+        region: Procuring agency region from the notice or agency name.
         year: Filter publish date to this calendar year. Drops an
             undated record and notes the dropped count in caveats.
         funding_source: Reserved for future DPWH integration; PhilGEPS notices

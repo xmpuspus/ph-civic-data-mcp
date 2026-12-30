@@ -157,6 +157,38 @@ async def test_search_infra_region_filter():
 
 
 @pytest.mark.asyncio
+async def test_infra_region_search_and_summary_use_procuring_agency(monkeypatch):
+    async def _stub():
+        return [
+            _record(
+                title="Road repair in Region VII",
+                agency="DPWH",
+                region=None,
+                reference_number="TITLE-ONLY",
+            ),
+            _record(
+                title="Road repair in Region VIII",
+                agency="DPWH - Region VII",
+                region=None,
+                reference_number="AGENCY-REGION",
+            ),
+        ]
+
+    monkeypatch.setattr(infra_module, "_fetch_notices", _stub)
+
+    results = await infra_module.search_infra_projects(region="Central Visayas")
+    assert [row["project_id"] for row in results] == ["AGENCY-REGION"]
+    assert results[0]["coverage"]["region_scope"] == "procuring agency"
+
+    # The numbered alias must have the same meaning in search and summary.
+    numbered = await infra_module.search_infra_projects(region="Region VII")
+    assert [row["project_id"] for row in numbered] == ["AGENCY-REGION"]
+    summary = await infra_module.summarize_infra_spending(region="Region VII")
+    assert summary["total_count"] == 1
+    assert summary["by_region"] == {"Region VII": 1}
+
+
+@pytest.mark.asyncio
 async def test_search_infra_year_filter_excludes_undated_record(monkeypatch):
     """Latent bug 15: a record with no publish date passed any year filter."""
     undated = _record(
