@@ -720,7 +720,9 @@ flag_infra_anomalies(
 Returns: flagged items, each with the rule that fired
 (`high_cost_no_published_progress`, `hazard_overlap`,
 `duplicate_titles_same_agency`) and the evidence. `high_cost_no_published_progress`
-is a cost-threshold flag. The listing does not report progress.
+uses a bid ceiling at or above `min_cost_php`. The listing does not report progress.
+The `hazard_overlap` rule checks whether a notice title includes a place-name token from earthquake or wind-signal data.
+A text match cannot confirm exposure at the project site. Check the location and the original bulletin separately.
 
 The response carries one disclaimer for all flagged items. Use these leads to check the records.
 A pattern can have a legitimate explanation. The sample covers the first page of notices.
@@ -906,8 +908,11 @@ a completeness timestamp. The legacy `earthquake_risk_level` stays null. Use the
 
 Local wind signals need a confirmed publication, effective time and
 area match. A null signal means the tool could not confirm the local
-state. A false signal needs two successful reads. The cyclone page must confirm an empty list,
-and the warnings must lack a matching tropical cyclone wind signal. Volcano alerts keep national scope. Read
+state. A false signal needs two successful reads. The cyclone page must confirm an empty list.
+The entire warning feed must also lack a tropical cyclone wind signal (TCWS).
+Even a TCWS for another province can leave the local value null.
+
+Volcano alerts keep national scope. Read
 `blocks` and `caveats` before interpreting a partial result.
 
 ### compare_areas

@@ -251,6 +251,14 @@ async def test_flag_evidence_is_honest_about_progress_data(monkeypatch, _cross_m
     assert flags
     assert "publishes no progress data for any notice" in flags[0]["evidence"]
 
+    at_threshold = await cs.flag_infra_anomalies(min_cost_php=900_000_000)
+    flag = next(
+        item
+        for item in at_threshold["flagged"]
+        if item["rule_fired"] == "high_cost_no_published_progress"
+    )
+    assert "meets or exceeds" in flag["evidence"]
+
 
 # ---------------------------------------------------------------------------
 # Server self-description: real tool_count, resources, prompts

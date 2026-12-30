@@ -26,7 +26,7 @@ mkdir dist/bundle
 cp manifest.json README.md LICENSE server.json dist/bundle/
 npx --yes @anthropic-ai/mcpb pack dist/bundle "dist/ph-civic-data-mcp-$version.mcpb"
 unzip -l "dist/ph-civic-data-mcp-$version.mcpb"
-(cd dist && shasum -a 256 *.whl *.tar.gz *.mcpb)
+(cd dist && shasum -a 256 *.whl *.tar.gz *.mcpb > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
 ```
 
 The desktop bundle should list just those four files. Its `uvx` command installs the version from PyPI.
@@ -38,8 +38,13 @@ uv pip install --python .venv-release/bin/python dist/*.whl
 .venv-release/bin/python -I scripts/check_installed.py
 ```
 
-Use `--live` for network checks. Use `--archive` after installing the modern 2025 Q1 index with the
-[importer](local-data.md#trace-an-award-to-a-project). The check looks for award `1669` under bid `3843`.
+Use `--live` for network checks. For the optional archive check, install the modern 2025 Q1 index.
+This check looks for award `1669` under bid `3843`. The [Cavite example](local-data.md#trace-an-award-to-a-project) uses a different export.
+
+```bash
+.venv-release/bin/ph-civic-procurement-cache --year 2025 --quarter 1 --system modern
+.venv-release/bin/python -I scripts/check_installed.py --archive
+```
 
 ## Publish and check each destination
 
@@ -50,11 +55,16 @@ The [publish workflow](../.github/workflows/publish.yml) starts on a published G
 2. Read `https://pypi.org/pypi/ph-civic-data-mcp/<version>/json`. Match both SHA-256 digests and install the exact version in a fresh environment.
 3. Create the GitHub release with tag `v<version>` and `--target` set to the merge SHA. Attach the checked files and checksums.
 4. Check the tag commit, release assets and downloaded hashes. Check the tag and release workflows separately.
-5. Check the provenance against the downloaded artifacts. The SPDX inventory covers the workflow’s installed wheel environment.
+5. Check the wheel and source archive attestations. The SPDX inventory covers the installed wheel environment.
 6. From the release checkout, run `mcp-publisher publish server.json`. Read the [Registry versions](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xmpuspus%2Fph-civic-data-mcp/versions).
 7. Match the server name, version and package pin. Record each destination in [SUBMISSIONS.md](SUBMISSIONS.md).
 
-The publish workflow builds again and uses `skip-existing` for PyPI. Compare the actual files before describing their provenance.
+The publish workflow rebuilds the Python files and uses `skip-existing` for PyPI.
+Its final upload replaces release assets of the same name, including the wheel and source archive.
+Download them after the workflow finishes. Compare the hashes with PyPI and the original `SHA256SUMS`.
+The workflow's `SHA256SUMS.txt` and build attestations cover the Python distributions.
+Check the desktop bundle against the separate `SHA256SUMS` file.
+
 A successful workflow alone cannot confirm the contents of an earlier upload.
 If hosted jobs cannot run, keep the local checks and distribution receipts separate from pending workflow results.
 

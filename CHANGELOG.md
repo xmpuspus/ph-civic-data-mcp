@@ -12,7 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Show how to trace one award from a quarterly export to a DPWH project.
 - Clarify warning coverage, missing observations and the limits of procurement totals.
 - Report the one-hour DPWH cache and per-call profile assembly in the source catalog.
-- Compare the tool reference with MCP discovery during offline tests.
+- Check documented arguments, defaults, prompts and resource URIs against MCP discovery during offline tests.
 
 ## [1.0.0] - 2026-12-30
 

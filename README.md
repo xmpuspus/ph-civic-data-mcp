@@ -220,7 +220,17 @@ uvx --from ph-civic-data-mcp==1.0.0 ph-civic-procurement-cache --year 2025
 
 The eight quarterly files produced a local index of about 550 MB in December 2026.
 Set `PH_CIVIC_PROCUREMENT_ARCHIVE` to use the same custom folder in the importer and server.
-The package excludes the archive. See the [import and award walkthrough](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/local-data.md#trace-an-award-to-a-project) for a single-quarter example.
+The package excludes the archive. For Docker, import on the host first.
+Mount the index directory read-only and set the path inside the container.
+Make sure the non-root container user can read the files.
+
+```bash
+archive=${PH_CIVIC_PROCUREMENT_ARCHIVE:-${XDG_DATA_HOME:-$HOME/.local/share}/ph-civic-data-mcp/procurement}
+docker run --rm -i --mount "type=bind,src=$archive,dst=/archive,readonly" \
+  -e PH_CIVIC_PROCUREMENT_ARCHIVE=/archive ph-civic-data-mcp
+```
+
+See the [import and award walkthrough](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/local-data.md#trace-an-award-to-a-project) for a single-quarter example.
 
 ```python
 query_procurement_archive(year=2025, quarter=1, source_system="mPhilGEPS",
