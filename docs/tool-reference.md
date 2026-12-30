@@ -721,7 +721,9 @@ Returns: flagged items, each with the rule that fired
 (`high_cost_no_published_progress`, `hazard_overlap`,
 `duplicate_titles_same_agency`) and the evidence. `high_cost_no_published_progress`
 uses a bid ceiling at or above `min_cost_php`. The listing does not report progress.
-The `hazard_overlap` rule checks whether a notice title includes a place-name token from earthquake or wind-signal data.
+
+The `hazard_overlap` rule searches notice titles for place-name text from earthquake or wind-signal data.
+It can match part of a longer word. For example, `Samar` also matches `Samaritan`.
 A text match cannot confirm exposure at the project site. Check the location and the original bulletin separately.
 
 The response carries one disclaimer for all flagged items. Use these leads to check the records.

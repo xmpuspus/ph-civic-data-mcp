@@ -39,7 +39,7 @@ Use one setup per client.
 }
 ```
 
-**Claude Code.**
+**Claude Code**
 
 ```bash
 claude mcp add ph-civic-data -- uvx ph-civic-data-mcp==1.0.0
@@ -75,6 +75,10 @@ docker run --rm -i ph-civic-data-mcp
 For a client configuration, use `docker` as the command and `["run", "--rm", "-i", "ph-civic-data-mcp"]` as the arguments.
 The container runs as a non-root user. Its health check imports the server module.
 Starting the server in a terminal leaves it waiting for MCP messages on standard input.
+
+On Apple Silicon with Docker engine 25.0.2, the native image can exit with code 132 at startup.
+If that happens, add `--platform linux/amd64` after both `docker build` and `docker run`.
+Use the same option when mounting an archive.
 
 **Check the connection.** Restart the client and ask it to call `get_data_freshness()`.
 For the pinned release, look for `server_version` of `1.0.0`, `tool_count` of 47
