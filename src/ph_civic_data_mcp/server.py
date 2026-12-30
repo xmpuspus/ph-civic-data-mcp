@@ -56,7 +56,7 @@ SOURCE_CATALOG: list[dict] = [
     {
         "source": "DPWH projects",
         "source_url": "https://transparency.dpwh.gov.ph/",
-        "freshness": "Check the source date for reported progress",
+        "freshness": "The project response omits the date of the progress observation",
         "cache_ttl_seconds": 3600,
         "license": "DPWH and BetterGov, see source terms",
     },

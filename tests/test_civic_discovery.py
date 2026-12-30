@@ -136,6 +136,8 @@ async def test_reference_matches_mcp_discovery():
         assert signature, f"Missing signature for {name}"
         function = ast.parse(f"def {signature[1]}:\n    pass").body[0]
         assert function.name == name
+        assert not function.args.posonlyargs and not function.args.kwonlyargs, name
+        assert not function.args.vararg and not function.args.kwarg, name
         arguments = [arg.arg for arg in function.args.args]
         schema = tools[name]
         assert arguments == list(schema["properties"]), name

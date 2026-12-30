@@ -16,6 +16,11 @@ Use this procedure for an authorized release. A documentation change can ship on
 ## Build from the merge commit
 
 Record the actual merge SHA. Use a clean checkout of that commit and an empty output directory.
+
+Before uploading anything, check the remote tag with `git ls-remote --tags origin "refs/tags/v<version>"`.
+Replace `<version>` with the new version. Stop if the lookup fails or a tag already exists.
+GitHub uses `--target` when creating a tag. An existing tag can point to a different commit.
+
 Check that the reviewed and merged trees match.
 
 ```bash

@@ -572,14 +572,19 @@ get_weather_alerts(region: str | None = None) -> list[dict] | dict
 ```
 
 The server reads the PAGASA homepage on every call.
-It skips the CAP feed and returns an empty list only when it finds warning panels and every panel explicitly reports an empty state.
-If a panel disagrees, the page lacks panels or the homepage request fails, the server checks the Common Alerting Protocol (CAP) feed. It excludes expired or cancelled alerts.
+The tool looks for an explicit empty marker in each active warning panel.
+If it finds panels and all have the marker, it returns an empty list.
+This check only looks for the marker. It cannot detect conflicting text inside the same panel.
+
+If any panel lacks the marker, the tool checks the Common Alerting Protocol (CAP) feed.
+It also checks CAP if the homepage lacks panels or the request fails.
+It excludes expired or cancelled alerts.
 If the tool cannot confirm the warning state, it returns an error envelope.
 
 A published PSGC geocode takes precedence over a text match. With text alone, a shared name can mislead.
 Use `Ilocos Region` for the region. An uncoded Caraga label can also refer to the municipality.
 
-An older Region IV-B label can escape a MIMAROPA filter.
+The tool recognizes `Region IV-B` as MIMAROPA. Other spellings can escape the filter.
 An empty filtered list only describes matches in that response.
 Check the [official bulletin](https://bagong.pagasa.dost.gov.ph/) and affected areas before acting.
 
@@ -771,9 +776,9 @@ with `ph-civic-procurement-cache --year 2025`. The command reads published
 files and builds local SQLite indexes. Configure their location with
 `PH_CIVIC_PROCUREMENT_ARCHIVE`.
 
-The tool reports missing partitions and
-gives an install command if the server cannot find the requested files.
+The tool lists missing partitions. It gives an install command only when it cannot load any requested partition.
 Set `limit` from 1 to 100. See the [worked import](local-data.md#trace-an-award-to-a-project).
+
 A partial result can carry usable rows with `indeterminate` status.
 
 `year` and `quarter` select export files. `event_year` filters

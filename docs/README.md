@@ -27,7 +27,10 @@ The 1.0.0 tables give six rows for 2025. The two poverty rates use different den
 
 For family poverty the 95% intervals are 2.5% to 4.5% and 1.6% to 3.6%, respectively.
 Report the uncertainty alongside the point estimates. The `comparable` field checks scope and method.
-It does not test statistical significance. Follow each `source_url` and check `source_table` and `source_page`.
+It does not test statistical significance.
+
+Follow each `source_url` and check `source_table`. Read `source_page` where available.
+The employment rows leave that field blank.
 The [data notes](local-data.md) explain the survey methods and coverage.
 
 ## Request a short Filipino briefing

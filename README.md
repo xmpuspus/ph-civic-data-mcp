@@ -231,6 +231,7 @@ Mount the index directory read-only and set the path inside the container.
 Make sure the non-root container user can read the files.
 
 The example uses Python 3 to get the absolute host path for Docker.
+Choose a directory without commas or double quotes. Docker parses `--mount` as comma-separated fields.
 For a custom directory, set `PH_CIVIC_PROCUREMENT_ARCHIVE` to the full path before import.
 Use `"$HOME/civic-archive"` in the shell so it expands the home directory.
 
@@ -275,6 +276,9 @@ The catalog has 26 entries, including tools that combine several sources.
 A cache lifetime limits reuse of a response. Check the observation period for the age of the figure.
 The discovery test compares this table with the output of `scripts/render_source_matrix.py`.
 
+This table describes the checkout. The published 1.0.0 package still reports older cache settings in `get_data_freshness`.
+DPWH detail responses can stay in memory for one hour. The server builds each profile on request from its sections.
+
 <!-- source-matrix:start -->
 | Source | What it gives | Freshness | Cache TTL | License |
 |---|---|---|---|---|
@@ -284,7 +288,7 @@ The discovery test compares this table with the output of `scripts/render_source
 | DBM COMPASS | National Tax Allotments by fiscal year | Fiscal years 2022 to 2027 in the FY 2027 workbook | 24 h | DBM public data, see COMPASS terms |
 | COA financial statements | Reported LGU revenue, expenses, assets and liabilities | Available LGU fiscal years vary by statement | 24 h | COA via BetterGov Audits, see provider terms |
 | PhilGEPS archives and awards | Historical procurement rows and award references | Award details cached for 1 h, locally installed exports by quarter | See source | PhilGEPS public data, see source terms |
-| DPWH projects | Contract details and reported progress | Check the source date for reported progress | 1 h | DPWH and BetterGov, see source terms |
+| DPWH projects | Contract details and reported progress | The project response omits the date of the progress observation | 1 h | DPWH and BetterGov, see source terms |
 | PHIVOLCS earthquakes | Earthquake events and full bulletins | 5-minute table refresh; bulletins published per event | 5 min | Public, PHIVOLCS public bulletin pages |
 | PHIVOLCS volcanoes | Alert level and bulletin per monitored volcano | Daily bulletins per active volcano | 30 min | Public, PHIVOLCS public bulletin pages |
 | PAGASA forecast | 10-day weather forecast, with an Open-Meteo fallback | Issued twice daily; Open-Meteo updates hourly | 1 h | Open-Meteo CC-BY 4.0 / PAGASA terms |
