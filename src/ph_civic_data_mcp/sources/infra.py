@@ -1,27 +1,16 @@
-"""Infrastructure project data, backed by PhilGEPS open notice listing.
-
-The DPWH transparency portal (transparency.dpwh.gov.ph) is currently behind
-Cloudflare's bot challenge and not reachable by any non-browser client without
-fingerprint impersonation, so we do not depend on it. Instead, we filter the
-existing PhilGEPS notice cache for infra-related procurement (construction,
-road, bridge, flood control, drainage, dredging, etc.) and expose it under a
-dedicated `infra_*` interface. Approved budget amounts are not in the public
-notice listing, so cost_php is null in most records.
-
-If/when DPWH (or a non-protected mirror) becomes reachable, this module is the
-single integration point to swap in.
-"""
+"""Infrastructure notices on the first page of the PhilGEPS public listing."""
 
 from __future__ import annotations
 
 import hashlib
 import re
 from collections import Counter, defaultdict
-from datetime import date as date_cls, datetime, timezone
+from datetime import date as date_cls
+from datetime import datetime, timezone
 
-from ph_civic_data_mcp.models.infra import InfraProject, InfraSpendingSummary
 from ph_civic_data_mcp._mcp import mcp
-from ph_civic_data_mcp.sources.philgeps import _fetch_notices, _infer_region  # type: ignore
+from ph_civic_data_mcp.models.infra import InfraProject, InfraSpendingSummary
+from ph_civic_data_mcp.sources.philgeps import _fetch_notices, _infer_region, _listing_coverage
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
 from ph_civic_data_mcp.utils.envelope import (
     DATA_STATUS_SUCCESS,
@@ -37,35 +26,15 @@ INFRA_DISCLAIMER = (
     "Statistical indicators derived from public data. Patterns may have legitimate explanations."
 )
 
-# A ~100-notice PhilGEPS sample cannot support a population-representative
-# per-100k rate for a region with a multi-million population. The current
-# fetch window (see philgeps._fetch_notices) is capped at the latest ~100
-# notices, so it never reaches this threshold today; a caller normalizing
-# by population should treat the rate as unavailable until it does.
-MIN_SAMPLE_FOR_PER_CAPITA = 500
-
 
 def infra_sample_coverage(sample_size: int) -> dict:
-    """Coverage verdict for a per-capita rate built from an infra notice count.
-
-    Returns whether `sample_size` clears MIN_SAMPLE_FOR_PER_CAPITA, plus a
-    reason a caller can show when it does not. A caller computing a
-    notices-per-100k figure (for example autostitch.get_area_profile) should
-    withhold that figure, or ship it with this caveat attached, when
-    `sufficient_for_per_capita` is False.
-    """
-    sufficient = sample_size >= MIN_SAMPLE_FOR_PER_CAPITA
+    """A current-window count cannot support a local population rate."""
     return {
         "sample_size": sample_size,
-        "sufficient_for_per_capita": sufficient,
+        "sufficient_for_per_capita": False,
         "coverage_caveat": (
-            None
-            if sufficient
-            else (
-                f"Sample of {sample_size} PhilGEPS notices is below the "
-                f"{MIN_SAMPLE_FOR_PER_CAPITA}-notice threshold for a "
-                "population-representative per-100k rate."
-            )
+            f"The current PhilGEPS window matched {sample_size} notices. "
+            "It does not cover all notices for the area and period. The per-capita rate is unknown."
         ),
     }
 
@@ -238,7 +207,9 @@ def _normalize(text: str) -> str:
 
 
 def _is_infra(record: object) -> bool:
-    text = f"{getattr(record, 'title', '')} {getattr(record, 'agency', '')} {getattr(record, 'mode_of_procurement', '') or ''}"
+    text = " ".join(
+        str(getattr(record, key, "") or "") for key in ("title", "agency", "mode_of_procurement")
+    )
     text = _normalize(text)
     return any(kw in text for kw in INFRA_KEYWORDS)
 
@@ -291,7 +262,7 @@ def _to_infra_project(record: object) -> InfraProject:
         lat=None,
         lng=None,
         documents=[],
-        source_url=PHILGEPS_PORTAL,
+        source_url=getattr(record, "source_url", None) or PHILGEPS_PORTAL,
         license=INFRA_LICENSE,
     )
 
@@ -307,6 +278,13 @@ async def _load_infra_records() -> list[object]:
     infra = [r for r in records if _is_infra(r)]
     cache[key] = infra
     return infra
+
+
+def _infra_coverage(records: list) -> dict:
+    coverage = _listing_coverage(records)
+    coverage["scope"] = "infrastructure-related notices on the first PhilGEPS listing page"
+    coverage["province_scope"] = "text match against title and procuring agency"
+    return coverage
 
 
 @mcp.tool(
@@ -334,11 +312,11 @@ async def search_infra_projects(
     Backed by PhilGEPS open notice listing filtered for infra-related work
     (construction / road / bridge / flood control / drainage / school
     building / civil works). Source: https://www.philgeps.gov.ph/. Approved
-    budget amounts are not published in the open notice listing, so cost_php
-    is null in most records. min_cost_php almost never matches, because the
-    open listing omits approved budget for nearly every record. The DPWH
-    transparency portal API is currently blocked by Cloudflare and not
-    used. Examples:
+    budget amounts are not published in the open notice listing. Use
+    query_procurement_archive for dated award and budget searches or
+    get_dpwh_project for an exact DPWH contract.
+
+    Examples:
 
       search_infra_projects(keyword="flood control")
       search_infra_projects(region="ncr")
@@ -389,6 +367,7 @@ async def search_infra_projects(
     status_lc = (status or "").lower().strip() or None
 
     results: list[dict] = []
+    coverage = _infra_coverage(records)
     undated_dropped = 0
     for record in records:
         title = (getattr(record, "title", None) or "").lower()
@@ -425,7 +404,11 @@ async def search_infra_projects(
         results.append(
             {
                 **project.model_dump(mode="json"),
-                "data_retrieved_at": retrieved_at.isoformat(),
+                "data_retrieved_at": (
+                    getattr(record, "fetched_at", None) or retrieved_at
+                ).isoformat(),
+                "cost_type": "approved bid budget" if project.cost_php is not None else None,
+                "coverage": coverage,
             }
         )
         if len(results) >= limit:
@@ -525,10 +508,10 @@ async def get_infra_project(project_id: str) -> dict:
 
 
 @mcp.tool(
-    title="Summarize infrastructure spending",
+    title="Summarize recent infrastructure notices",
     tags={"accountability", "infrastructure", "philgeps", "philippines"},
     annotations={
-        "title": "Summarize infrastructure spending",
+        "title": "Summarize recent infrastructure notices",
         "readOnlyHint": True,
         "idempotentHint": True,
         "openWorldHint": True,
@@ -540,15 +523,19 @@ async def summarize_infra_spending(
     year: int | None = None,
     funding_source: str | None = None,
 ) -> dict:
-    """Aggregate infrastructure procurement statistics over the latest PhilGEPS window.
+    """Summarize infrastructure notices from one page of the latest PhilGEPS listing.
+
+    This tool cannot measure annual spending or list historical projects. A
+    zero count only describes the page searched. See query_procurement_archive
+    for historical records with separate amounts for tenders and awards.
 
     This tool aggregates the same infra-keyword-matched notice window
     search_infra_projects reads (cached 6h). rules_evaluated names which
     breakdowns ran, today by_category and by_region. rules_not_computable
     names by_funding_source, retired to an always-empty dict because
-    PhilGEPS notices carry no funding source field. sample_size and
-    sufficient_for_per_capita flag whether the window, today under the
-    500-notice threshold, is large enough for a per-100k rate. Examples:
+    PhilGEPS notices carry no funding source field. sample_size counts
+    matching notices. The open listing cannot support a per-capita rate.
+    Examples:
 
       summarize_infra_spending()
       summarize_infra_spending(region="ncr", year=2025)
@@ -693,6 +680,10 @@ async def summarize_infra_spending(
         "disclaimer": INFRA_DISCLAIMER,
         "rules_evaluated": ["by_category", "by_region"],
         "rules_not_computable": rules_not_computable,
+        "coverage": _infra_coverage(records),
+        "amount_type": "observed approved bid budget subtotal" if cost_known else None,
+        "approved_budget_count": cost_known,
+        "actual_spending_php": None,
         "sample_size": coverage["sample_size"],
         "sufficient_for_per_capita": coverage["sufficient_for_per_capita"],
         "coverage_caveat": coverage["coverage_caveat"],
