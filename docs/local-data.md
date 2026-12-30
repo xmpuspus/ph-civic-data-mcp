@@ -62,7 +62,11 @@ uvx --from ph-civic-data-mcp==1.0.0 ph-civic-procurement-cache --year 2024 --qua
 The importer and server read `PH_CIVIC_PROCUREMENT_ARCHIVE` first.
 Otherwise they use `$XDG_DATA_HOME/ph-civic-data-mcp/procurement`, with `~/.local/share` as the default data home.
 If you use `--output`, set the server's environment variable to the same directory.
-The importer skips installed files unless you use `--refresh`.
+
+For downloads, the importer reuses a valid index when its source URL still matches the catalog entry.
+Use `--refresh` to fetch it again. A changed URL or an unusable index can trigger a rebuild.
+With `--directory`, the importer rebuilds from the matching local CSVs.
+Keep local imports in a separate output directory if you want to preserve them across downloads.
 
 Use these calls in your MCP client. The importer calls the two systems `legacy` and `modern`.
 The query uses their published names, `PhilGEPS 1.5` and `mPhilGEPS`.

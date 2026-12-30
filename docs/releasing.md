@@ -19,7 +19,7 @@ Record the actual merge SHA. Use a clean checkout of that commit and an empty ou
 
 Before uploading anything, check the remote tag with `git ls-remote --tags origin "refs/tags/v<version>"`.
 Replace `<version>` with the new version. Stop if the lookup fails or a tag already exists.
-GitHub uses `--target` when creating a tag. An existing tag can point to a different commit.
+An existing tag can point to a different commit.
 
 Check that the reviewed and merged trees match.
 
@@ -63,7 +63,9 @@ The [publish workflow](../.github/workflows/publish.yml) starts on a published G
 
 1. Check PyPI for the version first. For a new version, run `uvx twine upload dist/*.whl dist/*.tar.gz` with the authorized publisher.
 2. Read `https://pypi.org/pypi/ph-civic-data-mcp/<version>/json`. Match both SHA-256 digests and install the exact version in a fresh environment.
-3. Create the GitHub release with tag `v<version>` and `--target` set to the merge SHA. Attach the checked files and checksums.
+3. Push a new lightweight tag with `git push origin "HEAD:refs/tags/v$version"` from the checked merge commit.
+   Check `git ls-remote --tags origin "refs/tags/v$version"` again. Stop unless the remote tag points to that SHA.
+   Use `gh release create` with `--verify-tag` for that tag. Attach the checked files and checksums.
 4. Check the tag commit, release assets and downloaded hashes. Check the tag and release workflows separately.
 5. Check the wheel and source archive attestations. The SPDX inventory covers the installed wheel environment.
 6. From the release checkout, run `mcp-publisher publish server.json`. Read the [Registry versions](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.xmpuspus%2Fph-civic-data-mcp/versions).

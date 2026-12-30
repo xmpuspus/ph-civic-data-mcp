@@ -182,6 +182,8 @@ async def test_warning_replaces_empty_page_for_equivalent_region_labels(monkeypa
         assert await pagasa.get_weather_alerts("0800000000") == []
         warning_panel = "<div class='active-alerts'>Warning issued</div>"
         empty_panel = Homepage.text
+        Homepage.text = empty_panel + empty_panel
+        assert await pagasa.get_weather_alerts("Region 8") == []
         for panels in (empty_panel + warning_panel, warning_panel + empty_panel):
             Homepage.text = panels
             mixed = await pagasa.get_weather_alerts("Region 8")

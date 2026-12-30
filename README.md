@@ -73,6 +73,7 @@ docker run --rm -i ph-civic-data-mcp
 ```
 
 For a client configuration, use `docker` as the command and `["run", "--rm", "-i", "ph-civic-data-mcp"]` as the arguments.
+For historical procurement, use the [archive arguments](#historical-procurement-needs-a-local-import) instead.
 The container runs as a non-root user. Its health check imports the server module.
 Starting the server in a terminal leaves it waiting for MCP messages on standard input.
 
@@ -240,6 +241,20 @@ archive=${PH_CIVIC_PROCUREMENT_ARCHIVE:-${XDG_DATA_HOME:-$HOME/.local/share}/ph-
 archive=$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).expanduser().resolve())' "$archive")
 docker run --rm -i --mount "type=bind,src=$archive,dst=/archive,readonly" \
   -e PH_CIVIC_PROCUREMENT_ARCHIVE=/archive ph-civic-data-mcp
+```
+
+An MCP client starts its own container. Set its command to `docker` and replace its entire `args` array with this one.
+Replace `/absolute/path/to/index` with the host directory printed by `echo "$archive"` in the same shell.
+For the Apple Silicon workaround, insert `"--platform", "linux/amd64",` after `"run",`.
+Restart the client after saving the configuration.
+
+```json
+[
+  "run", "--rm", "-i",
+  "--mount", "type=bind,src=/absolute/path/to/index,dst=/archive,readonly",
+  "-e", "PH_CIVIC_PROCUREMENT_ARCHIVE=/archive",
+  "ph-civic-data-mcp"
+]
 ```
 
 See the [import and award walkthrough](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/local-data.md#trace-an-award-to-a-project) for a single-quarter example.

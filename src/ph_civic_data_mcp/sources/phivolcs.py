@@ -423,10 +423,11 @@ async def get_earthquake_bulletin(bulletin_url: str) -> dict:
 
     Parses the bulletin page PHIVOLCS publishes for one event: magnitude,
     depth, location, date and time, and per-municipality intensity reports.
-    Pass the bulletin_url from a get_latest_earthquakes record. Use the
-    original link because bulletin filenames vary. Examples:
+    Use the original link from a get_latest_earthquakes record because
+    bulletin filenames vary. Skip events without a bulletin link.
 
-      get_earthquake_bulletin(event["bulletin_url"])
+      if event.get("bulletin_url"):
+          get_earthquake_bulletin(event["bulletin_url"])
 
     On failure: a rejected URL returns "invalid_request". HTTP 404 returns
     "empty". An unreadable bulletin can return "indeterminate". A transport

@@ -431,7 +431,8 @@ Returns the event's `magnitude`, depth, location, local time and any parsed
 intensity reports, along with the bulletin URL. An unreadable bulletin
 returns `indeterminate`. A missing archive page can return `empty`.
 
-Use the HTTPS link from the listing. The tool checks the PHIVOLCS host and HTTPS URL and rejects invalid destinations with `invalid_request`.
+Skip records with a null `bulletin_url`. Use the HTTPS link from the listing.
+The tool checks the PHIVOLCS host and HTTPS URL and rejects invalid destinations with `invalid_request`.
 It does not compare the path with a saved list of bulletins.
 A transport failure returns `unavailable`.
 
