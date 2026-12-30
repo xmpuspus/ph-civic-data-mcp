@@ -265,65 +265,35 @@ async def test_a_single_volcano_query_reports_its_own_bulletin_outage(monkeypatc
 
 
 # ---------------------------------------------------------------------------
-# get_location_hierarchy: a PSGC lookup outage never reads as an unknown code
-# (Codex cross-model finding on the v0.6.1 diff)
+# get_location_hierarchy distinguishes an unreadable dataset from an unknown code.
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_barangay_lookup_outage_is_upstream_error_not_unknown_code(monkeypatch):
+@pytest.mark.parametrize("code", ["133901001", "130000000"])
+async def test_missing_psgc_snapshot_is_unavailable(monkeypatch, tmp_path, code):
     from ph_civic_data_mcp.sources import psgc as psgc_module
 
-    async def _boom(client, method, url, **kwargs):
-        raise httpx.ConnectError("psgc mirror down")
-
-    monkeypatch.setattr(psgc_module, "fetch_with_retry", _boom)
-    for name in ("psgc_browse",):
-        CACHES[name].clear()
-
-    result = await psgc_module.get_location_hierarchy("133901001")
+    monkeypatch.setattr(psgc_module, "_SNAPSHOT", tmp_path / "missing.gz")
+    psgc_module._load_index.cache_clear()
+    result = await psgc_module.get_location_hierarchy(code)
 
     assert result["chain"] == []
     assert result["upstream_error"] is True
-    assert any("133901001" in c for c in result["caveats"])
-    assert len(CACHES["psgc_browse"]) == 0
+    assert result["data_status"] == "unavailable"
+    assert any(code in c for c in result["caveats"])
+    assert psgc_module._load_index.cache_info().currsize == 0
 
 
 @pytest.mark.asyncio
-async def test_a_code_endpoint_outage_is_upstream_error_not_unknown_code(monkeypatch):
+async def test_a_code_absent_from_the_snapshot_is_a_clean_miss():
     from ph_civic_data_mcp.sources import psgc as psgc_module
-
-    async def _boom(client, method, url, **kwargs):
-        raise httpx.ConnectError("psgc mirror down")
-
-    monkeypatch.setattr(psgc_module, "fetch_with_retry", _boom)
-    CACHES["psgc_browse"].clear()
-
-    # A 9-digit code with a non-zero barangay slot tries the barangay
-    # endpoint first, so this exercises _fetch_one directly: a code whose
-    # barangay slot is zero skips straight to the level-by-level lookup.
-    result = await psgc_module.get_location_hierarchy("130000000")
-
-    assert result["chain"] == []
-    assert result["upstream_error"] is True
-    assert len(CACHES["psgc_browse"]) == 0
-
-
-@pytest.mark.asyncio
-async def test_a_clean_404_at_every_level_is_still_an_unknown_code(monkeypatch):
-    """A real miss must not turn into a false outage."""
-    from ph_civic_data_mcp.sources import psgc as psgc_module
-
-    async def _not_found(client, method, url, **kwargs):
-        return httpx.Response(404, request=httpx.Request(method, url))
-
-    monkeypatch.setattr(psgc_module, "fetch_with_retry", _not_found)
-    CACHES["psgc_browse"].clear()
 
     result = await psgc_module.get_location_hierarchy("999999999")
 
     assert result["chain"] == []
-    assert "upstream_error" not in result
+    assert result["data_status"] == "empty"
+    assert result["upstream_error"] is False
     assert any("No PSGC record found" in c for c in result["caveats"])
 
 
