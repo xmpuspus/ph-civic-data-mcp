@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 dependencies = [
-    "fastmcp>=4.2.7,<5.0.0",
+    "fastmcp>=4.2.12,<5.0.0",
     "httpx>=0.27.0",
     "httpx2>=2.18.0,<3",
     "beautifulsoup4>=4.12.0",
