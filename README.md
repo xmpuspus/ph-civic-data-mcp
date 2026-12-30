@@ -224,12 +224,19 @@ uvx --from ph-civic-data-mcp==1.0.0 ph-civic-procurement-cache --year 2025
 
 The eight quarterly files produced a local index of about 550 MB in December 2026.
 Set `PH_CIVIC_PROCUREMENT_ARCHIVE` to use the same custom folder in the importer and server.
-The package excludes the archive. For Docker, import on the host first.
+The package excludes the archive.
+
+For Docker, import on the host first.
 Mount the index directory read-only and set the path inside the container.
 Make sure the non-root container user can read the files.
 
+The example uses Python 3 to get the absolute host path for Docker.
+For a custom directory, set `PH_CIVIC_PROCUREMENT_ARCHIVE` to the full path before import.
+Use `"$HOME/civic-archive"` in the shell so it expands the home directory.
+
 ```bash
 archive=${PH_CIVIC_PROCUREMENT_ARCHIVE:-${XDG_DATA_HOME:-$HOME/.local/share}/ph-civic-data-mcp/procurement}
+archive=$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).expanduser().resolve())' "$archive")
 docker run --rm -i --mount "type=bind,src=$archive,dst=/archive,readonly" \
   -e PH_CIVIC_PROCUREMENT_ARCHIVE=/archive ph-civic-data-mcp
 ```
@@ -309,8 +316,7 @@ and the [LP DAAC announcement](https://forum.earthdata.nasa.gov/viewtopic.php?t=
 `PAGASA_API_TOKEN` is optional. The forecast tool uses Open-Meteo when the token is absent.
 Give latitude and longitude for a point outside the coordinate index.
 
-The warning tool reads the PAGASA homepage on each call. An explicit empty warning panel takes precedence over
-the fallback feed. The cyclone listing has its own ten-minute cache. A missing or ambiguous warning match
+The warning tool reads the PAGASA homepage on each call. If the homepage has warning panels, every panel must explicitly report an empty state to skip the fallback feed. The cyclone listing has its own ten-minute cache. A missing or ambiguous warning match
 leaves coverage uncertain. Read the [warning limits](https://github.com/xmpuspus/ph-civic-data-mcp/blob/main/docs/tool-reference.md#get_weather_alerts).
 
 For emergency decisions, check the official [PAGASA](https://bagong.pagasa.dost.gov.ph/) and [PHIVOLCS](https://www.phivolcs.dost.gov.ph/) bulletins.

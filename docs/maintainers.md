@@ -34,7 +34,8 @@ Importing `server` from a provider can interrupt registration.
 5. Inspect the descriptions and schemas through a client. Update [the reference](tool-reference.md) and server instructions together.
 6. Check prompts, resources, release manifests, README counts, workflows and the installed-package check.
 
-[Registration tests](../tests/test_v060_registration.py) cover import and startup paths.
+[Registration tests](../tests/test_v060_registration.py) check import order and repeat registration.
+The installed-client check starts the console script over stdio.
 [Discovery tests](../tests/test_civic_discovery.py) compare documented tool arguments and defaults, prompt names and resource URIs with the MCP surface.
 Run `uv run python scripts/render_source_matrix.py` after changing `SOURCE_CATALOG`.
 Replace the table between the two `source-matrix` comments in the README and review the rendered rows.

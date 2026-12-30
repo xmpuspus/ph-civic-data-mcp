@@ -571,8 +571,9 @@ Read public PAGASA weather warnings and advisories.
 get_weather_alerts(region: str | None = None) -> list[dict] | dict
 ```
 
-The server reads the PAGASA homepage on every call. An explicit empty warning panel returns an empty list.
-Otherwise the tool can consult the Common Alerting Protocol (CAP) feed. It excludes expired or cancelled alerts.
+The server reads the PAGASA homepage on every call.
+It skips the CAP feed and returns an empty list only when it finds warning panels and every panel explicitly reports an empty state.
+If a panel disagrees, the page lacks panels or the homepage request fails, the server checks the Common Alerting Protocol (CAP) feed. It excludes expired or cancelled alerts.
 If the tool cannot confirm the warning state, it returns an error envelope.
 
 A published PSGC geocode takes precedence over a text match. With text alone, a shared name can mislead.
@@ -910,9 +911,14 @@ a completeness timestamp. The legacy `earthquake_risk_level` stays null. Use the
 
 Local wind signals need a confirmed publication, effective time and
 area match. A null signal means the tool could not confirm the local
-state. A false signal needs two successful reads. The cyclone page must confirm an empty list.
-The entire warning feed must also lack a tropical cyclone wind signal (TCWS).
-Even a TCWS for another province can leave the local value null.
+state.
+
+The tool sets `typhoon_signal_active` to false only when both calls succeed and the cyclone list is empty.
+The returned warnings must also lack any tropical cyclone wind signal (TCWS).
+A TCWS for another province can leave the local value null.
+
+The cyclone list can come from the ten-minute cache. The homepage can give an empty warning result without a CAP request.
+A false value describes those responses. Check the official bulletin before making a safety decision.
 
 Volcano alerts keep national scope. Read
 `blocks` and `caveats` before interpreting a partial result.

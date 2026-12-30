@@ -9,8 +9,9 @@ Use this procedure for an authorized release. A documentation change can ship on
 2. Update [manifest.json](../manifest.json) in both `version` and the exact package pin in `server.mcp_config.args`.
 3. Update [server.json](../server.json) in `version` and each `packages[].version`. Run `mcp-publisher validate server.json`.
 4. Keep the README's `mcp-name` comment. Check the counts, client commands, tool reference and [changelog](../CHANGELOG.md).
-5. Check the workflows, version tests and [installed client](../scripts/check_installed.py) against the expected release.
-6. Run the [offline checks](maintainers.md#run-the-server-checks). Record the revision, interpreter, results and skipped live checks.
+5. Update the expected version in [the installed client check](../scripts/check_installed.py) and [discovery tests](../tests/test_civic_discovery.py).
+6. Check tool counts in both files and the workflows. Keep assertions in sync with the release.
+7. Run the [offline checks](maintainers.md#run-the-server-checks). Record the revision, interpreter, results and skipped live checks.
 
 ## Build from the merge commit
 
@@ -47,6 +48,10 @@ This check looks for award `1669` under bid `3843`. The [Cavite example](local-d
 ```
 
 ## Publish and check each destination
+
+Check the [PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/adding-a-publisher/) for `xmpuspus/ph-civic-data-mcp`, workflow `publish.yml` and environment `pypi`.
+The [pinned publish action](https://github.com/pypa/gh-action-pypi-publish/blob/dc37677b2e1c63e2034f94d8a5b11f265b73ba33/twine-upload.sh#L121-L123) authenticates before Twine applies `skip-existing`.
+Even after a manual upload, an authentication failure blocks the downstream provenance and inventory job.
 
 The following order worked for 1.0.0. The [tag workflow](../.github/workflows/release-smoke.yml) installs from PyPI.
 The [publish workflow](../.github/workflows/publish.yml) starts on a published GitHub release.
