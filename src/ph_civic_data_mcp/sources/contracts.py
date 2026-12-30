@@ -245,7 +245,7 @@ def _number(value: object, low: float, high: float) -> float | None:
         return None
     try:
         number = float(value)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
     return number if low <= number <= high else None
 

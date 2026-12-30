@@ -613,9 +613,7 @@ def _parse_cyclone_card(content, now: datetime) -> dict | None:
         if not row.select_one("p, li, tr")
     ]
     signals = _signal_numbers(signal_rows)
-    if re.search(
-        r"\b(?:all (?:wind )?signals (?:are|have been) lifted|no wind signal)\b", text, re.I
-    ):
+    if re.search(r"\ball (?:wind )?signals (?:are|have been) lifted\b", text, re.I):
         signals = {}
 
     source_url = next(
@@ -727,20 +725,15 @@ async def get_weather_alerts(region: str | None = None) -> list[dict] | dict:
     """Read current public warnings published by PAGASA.
 
     Active warning records carry their affected areas, issue time, expiry
-    and source URL. An optional region matches explicit area descriptions.
+    and source URL. A region filter uses each area's PSGC codes before its description.
     An empty filtered result means the feed contained no matching record.
     Refer to PAGASA for warnings published outside the public alert feed.
     """
     key = cache_key({"endpoint": "alerts"})
     cache = CACHES["pagasa_alerts"]
     now = _now()
-    if key in cache:
-        records = cache[key]
-        if not records or all(
-            datetime.fromisoformat(warning["expires_at"]) > now for warning in records
-        ):
-            return _filter_warnings(records, region)
-        cache.pop(key, None)
+    if cache.get(key) == []:
+        return []
 
     try:
         response = await fetch_with_retry(CLIENT, "GET", PAGASA_MAIN_URL)
@@ -770,8 +763,13 @@ async def get_weather_alerts(region: str | None = None) -> list[dict] | dict:
         detail = f"{type(exc).__name__}: {exc}"
     else:
         if complete and records:
-            cache[key] = records
-            return _filter_warnings(records, region)
+            # A snapshot of active rows omits pending warnings and later cancellations.
+            try:
+                return await _filter_warnings(records, region)
+            except GeoResolveError:
+                return failure_result(
+                    "PSGC", CAP_FEED_URL, "Could not verify the requested area.", results=[]
+                )
         detail = "The CAP documents did not verify any active warning."
 
     return failure_result(
@@ -785,13 +783,16 @@ async def get_weather_alerts(region: str | None = None) -> list[dict] | dict:
     )
 
 
-def _filter_warnings(records: list[dict], region: str | None) -> list[dict]:
+async def _filter_warnings(records: list[dict], region: str | None) -> list[dict]:
     if not region:
         return records
     wanted = (normalize_region(region) or "").casefold()
-    return [
-        warning
-        for warning in records
-        if any((normalize_region(area) or "").casefold() == wanted for area in warning["areas"])
-        or wanted in warning["psgc_codes"]
-    ]
+    place = await exact_place(region) or {}
+    codes = {region.strip(), place.get("psgc_code"), place.get("psgc_10digit_code")}
+
+    def matches(area):
+        if area["psgc_codes"]:
+            return bool(codes.intersection(area["psgc_codes"]))
+        return (normalize_region(area["area_description"]) or "").casefold() == wanted
+
+    return [w for w in records if any(matches(area) for area in w["affected_areas"])]

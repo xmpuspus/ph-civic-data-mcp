@@ -144,8 +144,10 @@ def city_code(label: str) -> str | None:
     """Use complete city labels only. A province may have the same base name."""
 
     def variants(name):
-        name = name.casefold().split(" (")[0].strip()
+        original = name.casefold().strip()
+        name = original.split(" (")[0].strip()
         return {
+            original,
             name,
             name.removeprefix("city of ") + " city",
             "city of " + name.removesuffix(" city"),

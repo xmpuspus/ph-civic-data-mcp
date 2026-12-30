@@ -82,7 +82,7 @@ async def test_missing_feed_document_cannot_hide_a_cancellation(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_public_alert_tool_reuses_verified_feed_for_exact_regions(monkeypatch):
+async def test_public_alert_tool_checks_current_warnings_by_area_code(monkeypatch):
     cache = CACHES["pagasa_alerts"]
     cache.clear()
     monkeypatch.setattr(pagasa, "_now", lambda: NOW)
@@ -97,14 +97,26 @@ async def test_public_alert_tool_reuses_verified_feed_for_exact_regions(monkeypa
         return Homepage()
 
     async def download(url):
-        assert url == cap.CAP_FEED_URL
-        return _xml()
+        if url == cap.CAP_FEED_URL:
+            return _rss("ncr.xml", "batanes.xml")
+        if url.endswith("ncr.xml"):
+            return _xml("ncr", expires="2026-12-15T14:00:00+00:00").replace(
+                b"National Capital Region", b"Entire Metro Manila"
+            )
+        return (
+            _xml("batanes")
+            .replace(b"1300000000", b"0200900000")
+            .replace(b"</info>", b"<effective>2026-12-15T12:01:00+00:00</effective></info>")
+        )
 
     monkeypatch.setattr(pagasa, "fetch_with_retry", homepage)
     monkeypatch.setattr(cap, "_download", download)
     assert (await pagasa.get_weather_alerts(region="NCR"))[0]["event"] == "Heavy Rainfall Warning"
     assert await pagasa.get_weather_alerts(region="Batanes") == []
     assert await pagasa.get_weather_alerts(region="1300000000")
+    monkeypatch.setattr(pagasa, "_now", lambda: NOW.replace(minute=2))
+    assert [r["identifier"] for r in await pagasa.get_weather_alerts(region="NCR")] == ["ncr"]
+    assert await pagasa.get_weather_alerts(region="Batanes")
     cache.clear()
 
 

@@ -33,9 +33,9 @@ PHILGEPS_LICENSE = "Public — PhilGEPS open notice listing"
 # signal on the notices that carry it. Matches numbered regions (I to XIII,
 # with the IV-A / IV-B split) and the named regions (NCR, CAR, BARMM,
 # CARAGA, MIMAROPA, CALABARZON, SOCCSKSARGEN).
-_REGION_NUMERAL_RE = re.compile(r"\bREGION\s+([IVX]{1,4}(?:-[AB])?)\b", re.IGNORECASE)
+_REGION_NUMERAL_RE = re.compile(r"\bREGION\s+([IVX]{1,5}(?:-[AB])?)\b", re.IGNORECASE)
 _REGION_NAME_RE = re.compile(
-    r"\b(NCR|CAR|BARMM|CARAGA|MIMAROPA|CALABARZON|SOCCSKSARGEN)\b", re.IGNORECASE
+    r"\b(NCR|CAR|NIR|BARMM|CARAGA|MIMAROPA|CALABARZON|SOCCSKSARGEN)\b", re.IGNORECASE
 )
 
 
@@ -54,6 +54,7 @@ def _matches_region(region: str, *fields: str) -> bool:
     explicit = _REGION_NUMERAL_RE.search(structured or (fields[1] if len(fields) > 1 else ""))
     if explicit:
         return normalize_region("region " + explicit.group(1)) == wanted
+    aliases = tuple(set(aliases) | {k for k, value in REGION_ALIASES.items() if value == wanted})
     if wanted == "Region XIII":
         aliases = ("region xiii", "caraga")
     if "caraga" in aliases and len(fields) > 1:

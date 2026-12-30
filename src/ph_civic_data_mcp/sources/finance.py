@@ -34,7 +34,10 @@ def _parse(data, code, url, level):
         raise ValueError("LGU identity mismatch")
     reports = []
     seen = set()
-    for row in data["timeline_financials"]:
+    timeline = data["timeline_financials"]
+    if not isinstance(timeline, list):
+        raise ValueError("Missing statement timeline")
+    for row in timeline:
         year = row["fy"]
         if type(year) is not int or year in seen:
             raise ValueError("Invalid or duplicate fiscal year")

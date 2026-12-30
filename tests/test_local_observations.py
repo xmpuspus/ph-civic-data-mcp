@@ -36,6 +36,8 @@ async def test_all_published_rows_have_a_valid_join_and_interval():
 
 
 async def test_annual_survey_and_direct_city_code():
+    opon = await psa.get_poverty_stats("City of Lapu-Lapu (Opon)")
+    assert opon[stats.FAMILY] == pytest.approx(2.6)
     assert (await psa.get_poverty_stats("City of Tacloban"))[stats.FAMILY] == 3.5
     rows = (await stats.get_local_indicators("Tacloban", 2023))["observations"]
     assert [(r["denominator"], r["value"]) for r in rows] == [("families", 10.6), ("people", 15.5)]
@@ -185,6 +187,8 @@ async def test_coa_identity_and_fiscal_year(monkeypatch):
     assert r["reports"][0]["expenses_php"] is None
     assert (await finance.get_lgu_finances("Tacloban", 2019))["data_status"] == "empty"
     assert fetch.await_count == 4
+    with pytest.raises(ValueError, match="timeline"):
+        finance._parse(dict(data, timeline_financials={}), "0831600000", "fixture", "city")
 
 
 @pytest.mark.parametrize(
@@ -337,6 +341,10 @@ async def test_geography_validation_and_regional_aliases():
         assert _warning_keys(label) & _warning_keys(area)
         assert _matches_region(label.casefold(), area)
     assert not _matches_region(label.casefold(), "Region VIII")
+    for name, number in [("MIMAROPA", "IV-B"), ("NIR", "XVIII")]:
+        area = await resolve_ph_location(name)
+        assert _matches_region(area["name"], "", "DPWH - Region " + number)
+        assert _matches_region("Region " + number, "", "DPWH - " + name)
 
 
 def test_award_missing_supplier_does_not_pick_up_contact():

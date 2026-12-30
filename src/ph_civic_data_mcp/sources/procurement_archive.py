@@ -334,7 +334,8 @@ def _import(
                 "SELECT min(tender_date), max(tender_date), count(tender_date) FROM rows"
             ).fetchone()
             award_dates = db.execute(
-                "SELECT min(award_date), max(award_date), count(award_date) FROM rows"
+                "SELECT min(award_date), max(award_date), count(award_date) FROM rows "
+                "WHERE award IS NOT NULL"
             ).fetchone()
             db.execute("CREATE INDEX bids ON rows(bid)")
             db.execute("CREATE INDEX awards ON rows(award)")

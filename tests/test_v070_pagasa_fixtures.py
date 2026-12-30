@@ -382,6 +382,7 @@ async def test_current_cyclone_reads_true_local_time_and_evidence(
     <p>Valid for broadcast until 11:00 PM 15 December 2026</p>
     <p>Maximum sustained winds of 90 km/h</p><p>Inside the PAR</p>
     <p>TCWS No. 1: Batanes, Ilocos Norte</p>
+    <p>No wind signal higher than Signal No. 1 is expected.</p>
     <a href="https://pubfiles.pagasa.dost.gov.ph/sample.pdf">Bulletin PDF</a>
     <p>{status}</p></div></div></div>
     """.format(status=status_line)

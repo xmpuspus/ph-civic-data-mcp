@@ -333,13 +333,16 @@ def test_catalog_keeps_quarter_and_system_identity():
     }
 
 
-async def test_partitions_with_only_tenders_do_not_establish_award_coverage(monkeypatch, tmp_path):
+@pytest.mark.parametrize("orphan_date", ["NULL", "2025-02-01"])
+async def test_partitions_with_only_tenders_do_not_establish_award_coverage(
+    monkeypatch, tmp_path, orphan_date
+):
     monkeypatch.setenv("PH_CIVIC_PROCUREMENT_ARCHIVE", str(tmp_path))
     _build_partition(
         tmp_path,
         "PhilGEPS 1.5",
         4,
-        [_record(award="NULL", award_date="NULL", award_amount="0.00", award_status="NULL")],
+        [_record(award="NULL", award_date=orphan_date, award_amount="0.00", award_status="NULL")],
         delimiter="\t",
     )
     award = await archive.query_procurement_archive(
@@ -351,6 +354,10 @@ async def test_partitions_with_only_tenders_do_not_establish_award_coverage(monk
     assert "no dated awards" in award["coverage_issues"][0]["reason"]
     tender = await archive.query_procurement_archive(2025, 4, source_system="PhilGEPS 1.5")
     assert tender["data_status"] == "success"
+
+
+def test_out_of_range_project_measurement_is_unknown():
+    assert contracts._number(10**400, 0, 100) is None
 
 
 def test_local_import_does_not_depend_on_catalog(monkeypatch, tmp_path):
