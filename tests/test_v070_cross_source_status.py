@@ -9,7 +9,7 @@ and nulls earthquake_risk_level when the earthquake or volcano data failed.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
@@ -201,6 +201,81 @@ async def test_partial_feed_keeps_usable_events_without_claiming_thirty_days(mon
     assert result["earthquake_activity"]["has_full_30_day_window"] is False
     assert result["earthquake_activity"]["observed_event_count"] == 1
     assert result["earthquake_activity"]["event_sample"][0]["distance_km"] == 0
+
+
+@pytest.mark.parametrize("age_days", [2, 60])
+async def test_stale_feed_does_not_establish_thirty_day_totals(monkeypatch, age_days):
+    row = {**_feed()[1], "datetime_pst": (NOW - timedelta(days=age_days)).isoformat()}
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", AsyncMock(return_value=[row]))
+    monkeypatch.setattr(cs, "get_active_typhoons", _empty())
+    monkeypatch.setattr(cs, "get_weather_alerts", _empty())
+    monkeypatch.setattr(cs, "get_volcano_status", _empty())
+    result = await cs.assess_area_risk("Manila", center_lat=14.6, center_lon=121.0)
+    assert result["blocks"]["earthquakes"] == "indeterminate"
+    assert result["recent_earthquakes_30d"] is None
+    assert result["max_magnitude_30d"] is None
+    assert result["earthquake_activity"]["has_full_30_day_window"] is False
+    assert result["earthquake_activity"]["observed_event_count"] == int(age_days < 30)
+    assert result["earthquake_activity"]["latest_event_in_feed"] == row["datetime_pst"]
+    assert any("more than one day old" in caveat for caveat in result["caveats"])
+
+
+@pytest.mark.parametrize(
+    ("manila_codes", "expected"),
+    [([], True), (["1380600000"], True), (["0200900000"], False)],
+)
+async def test_cap_matches_geocodes_and_names_within_each_area(
+    monkeypatch,
+    manila_codes,
+    expected,
+):
+    alert = {
+        "event": "Rainfall Warning",
+        "issued_at": "2026-12-15T17:00:00+08:00",
+        "expires_at": "2026-12-15T21:00:00+08:00",
+        "areas": ["Batanes", "Manila City"],
+        "psgc_codes": ["0200900000", *manila_codes],
+        "affected_areas": [
+            {"area_description": "Batanes", "psgc_codes": ["0200900000"]},
+            {"area_description": "Manila City", "psgc_codes": manila_codes},
+        ],
+    }
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", AsyncMock(return_value=_feed()))
+    monkeypatch.setattr(cs, "get_active_typhoons", _empty())
+    monkeypatch.setattr(cs, "get_weather_alerts", AsyncMock(return_value=[alert]))
+    monkeypatch.setattr(cs, "get_volcano_status", _empty())
+    result = await cs.assess_area_risk("Manila")
+    assert result["blocks"]["alerts"] == "success"
+    assert result["active_alerts"] == ([alert] if expected else [])
+
+
+async def test_partial_cyclone_feed_keeps_a_verified_local_signal(monkeypatch):
+    cyclone = {
+        "local_name": "Teststorm",
+        "bulletin_datetime": "2026-12-15T17:00:00+08:00",
+        "valid_until": "2026-12-15T21:00:00+08:00",
+        "bulletin_url": "https://bagong.pagasa.dost.gov.ph/",
+        "signal_numbers": {"Manila City": 1},
+    }
+    monkeypatch.setattr(cs, "_fetch_earthquake_list", AsyncMock(return_value=_feed()))
+    monkeypatch.setattr(cs, "get_weather_alerts", _empty())
+    monkeypatch.setattr(cs, "get_volcano_status", _empty())
+    monkeypatch.setattr(
+        cs,
+        "get_active_typhoons",
+        AsyncMock(
+            return_value={
+                "results": [cyclone],
+                "data_status": "indeterminate",
+                "caveats": ["One current cyclone bulletin was unreadable."],
+            }
+        ),
+    )
+    result = await cs.assess_area_risk("Manila")
+    assert result["blocks"]["typhoons"] == result["data_status"] == "indeterminate"
+    assert result["typhoon_signal_active"] is True
+    assert result["active_typhoon_name"] == "Teststorm"
+    assert any("bulletin was unreadable" in caveat for caveat in result["caveats"])
 
 
 @pytest.mark.asyncio

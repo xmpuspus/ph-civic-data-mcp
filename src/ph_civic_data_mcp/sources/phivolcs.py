@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from math import isfinite
 from urllib.parse import urljoin, urlparse
-from zoneinfo import ZoneInfo
 
 import httpx
 from bs4 import BeautifulSoup
@@ -43,7 +42,7 @@ MAX_REDIRECT_HOPS = 3
 # Half the Earth's circumference: the largest distance a radius filter can
 # ever mean. A bigger value only wastes the caller's own request.
 MAX_RADIUS_KM = 20001.6
-PHILIPPINE_TIME = ZoneInfo("Asia/Manila")
+PHILIPPINE_TIME = timezone(timedelta(hours=8))
 
 
 class PhivolcsHostError(ValueError):
@@ -294,7 +293,8 @@ async def get_latest_earthquakes(
     center_lon gives validation_error true and data_status "invalid_request".
     An unreachable or unparsable PHIVOLCS list gives upstream_error true and
     data_status "unavailable". Both return results: [] with the real error
-    in caveats.
+    in caveats. If some rows are unreadable and the filters return no
+    usable events, data_status is "indeterminate".
 
     Args:
         min_magnitude: Minimum magnitude to include (default 1.0).
@@ -399,6 +399,15 @@ async def get_latest_earthquakes(
         results.append(data)
         if len(results) >= limit:
             break
+    if not results and any(row.get("feed_rows_incomplete") for row in rows):
+        return failure_result(
+            "PHIVOLCS",
+            PHIVOLCS_EQ_LIST_URL,
+            "No usable events match the filters. Some rows in the PHIVOLCS list were unreadable.",
+            data_status=DATA_STATUS_INDETERMINATE,
+            license=PHIVOLCS_LICENSE,
+            results=[],
+        )
     return results
 
 

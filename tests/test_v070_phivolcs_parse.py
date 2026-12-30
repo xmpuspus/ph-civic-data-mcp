@@ -194,3 +194,28 @@ async def test_truncated_event_row_invalidates_coverage(monkeypatch):
     assert len(facts) == 4
     assert all(r["feed_rows_incomplete"] for r in facts)
     assert not CACHES["phivolcs_earthquakes"]
+
+
+@pytest.mark.parametrize("broken_depth", [True, False])
+async def test_empty_filtered_result_preserves_feed_coverage(monkeypatch, broken_depth):
+    header = _row("Date - Time", "Latitude", "Longitude", "Depth", "Magnitude", "Location")
+    rows = [
+        _row(f"{d:02} January 2026 - 10:00 AM", "14.6", "120.9", "12", "2", "Manila")
+        for d in (1, 5, 10)
+    ]
+    depth = "" if broken_depth else "15"
+    rows.append(_row("20 January 2026 - 10:00 AM", "14.6", "120.9", depth, "5", "Manila"))
+
+    async def get(*args, **kwargs):
+        return _page(_table(header, rows))
+
+    monkeypatch.setattr(phivolcs_module, "fetch_with_retry", get)
+    filtered = await phivolcs_module.get_latest_earthquakes(min_magnitude=4)
+    if broken_depth:
+        assert filtered["data_status"] == "indeterminate"
+        assert filtered["results"] == []
+        assert not CACHES["phivolcs_earthquakes"]
+    else:
+        assert len(filtered) == 1
+        assert filtered[0]["magnitude"] == 5
+        assert await phivolcs_module.get_latest_earthquakes(min_magnitude=6) == []

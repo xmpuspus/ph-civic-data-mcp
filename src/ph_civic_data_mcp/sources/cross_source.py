@@ -74,6 +74,10 @@ def _unwrap_list(result: object, caveats: list[str], label: str) -> list:
     if isinstance(result, dict):
         upstream_caveats = result.get("caveats") or []
         caveats.append(f"{label} failed: {'; '.join(upstream_caveats) or 'upstream error'}")
+        if result.get("data_status") == DATA_STATUS_INDETERMINATE:
+            partial = result.get("results")
+            if isinstance(partial, list):
+                return partial
         return []
     if isinstance(result, list):
         return result
@@ -196,6 +200,9 @@ HAZARD_MAP = "https://hazardhunter.georisk.gov.ph/index.php/map"
 VOLCANO_SCOPE = "national (PHIVOLCS volcano bulletins)"
 DEFAULT_RADIUS_KM = 100.0
 MAX_LOCAL_RADIUS_KM = 500.0
+# The listing has no publication watermark. Use a recent event as the
+# conservative check that the feed reached the end of the requested window.
+MAX_EARTHQUAKE_FEED_EVENT_AGE = timedelta(days=1)
 
 
 async def _earthquake_activity(
@@ -210,7 +217,8 @@ async def _earthquake_activity(
 
     incomplete = any(row.get("feed_rows_incomplete") for row in rows) or len(times) != len(rows)
     start, last_event = min(times), max(times)
-    full_window = start <= cutoff and not incomplete
+    stale = as_of - last_event > MAX_EARTHQUAKE_FEED_EVENT_AGE
+    full_window = start <= cutoff and not incomplete and not stale
     matching: list[dict] = []
     seen: set[tuple] = set()
     for row, occurred in dated:
@@ -256,12 +264,14 @@ async def _earthquake_activity(
         "event_sample": matching[:20],
     }
     if not full_window:
-        detail = (
-            "Some PHIVOLCS event rows could not be used."
-            if incomplete
-            else "The PHIVOLCS event list does not span all 30 requested days."
-        )
-        return result, DATA_STATUS_INDETERMINATE, [detail]
+        caveats = []
+        if incomplete:
+            caveats.append("Some PHIVOLCS event rows could not be used.")
+        if start > cutoff:
+            caveats.append("The PHIVOLCS event list starts within the requested 30 days.")
+        if stale:
+            caveats.append("The newest PHIVOLCS event is more than one day old.")
+        return result, DATA_STATUS_INDETERMINATE, caveats
     return result, DATA_STATUS_SUCCESS, []
 
 
@@ -314,6 +324,14 @@ def _scope_alerts(alerts: list, places: list[dict], now: datetime) -> list[dict]
         for k in ("psgc_code", "psgc_10digit_code")
         if place.get(k)
     }
+
+    def affected_area_matches(area):
+        codes = area.get("psgc_codes") or []
+        if codes:
+            return bool(target_codes.intersection(codes))
+        description = area.get("area_description")
+        return isinstance(description, str) and area_matches(description)
+
     matched = []
     for alert in alerts:
         issued = parse_timestamp(alert.get("issued_at"))
@@ -327,7 +345,9 @@ def _scope_alerts(alerts: list, places: list[dict], now: datetime) -> list[dict]
         ):
             continue
         area_codes = set(alert.get("psgc_codes") or [])
-        if area_codes:
+        if isinstance(alert.get("affected_areas"), list):
+            applies = any(affected_area_matches(area) for area in alert["affected_areas"])
+        elif area_codes:
             applies = bool(area_codes & target_codes)
         else:
             applies = any(area_matches(area) for area in alert.get("areas") or [])
@@ -412,7 +432,8 @@ async def assess_area_risk(
     to select a specific earthquake search point. Otherwise a known city point
     or verified PSGC point supplies the center. Provinces and other places
     without a known point still report the other sources. The default radius
-    is 100 km. Thirty-day totals require a feed spanning all 30 days. A null
+    is 100 km. Thirty-day totals require a feed reaching the start of the
+    window and containing an event from the last day. A null
     local wind signal means the current local state could not be confirmed.
     Volcano alerts retain national scope. Use the site-hazard map for exposure.
     """
