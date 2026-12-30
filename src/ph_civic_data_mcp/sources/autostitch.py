@@ -106,7 +106,7 @@ async def _bounded(coro):
         return await coro
 
 
-def _brief(name, observations, language, weather, hazard):
+def _brief(name, observations, language, weather, hazard, national=None):
     headings, missing = {
         "en": (
             [
@@ -186,7 +186,11 @@ def _brief(name, observations, language, weather, hazard):
             f"M ≥ {activity['minimum_magnitude']}) {hazard['recent_earthquakes_30d']} "
             f"[PHIVOLCS]({activity['source_url']})"
         )
-    if not lines and (hazard or any(x.get("value") is not None for x in observations.values())):
+    if not lines and (
+        hazard
+        or any((national or {}).get(k) is not None for k in ("population", "poverty_incidence_pct"))
+        or any(x.get("value") is not None for x in observations.values())
+    ):
         lines.append(more)
     return {"language": language, "place": name, "lines": lines or [missing]}
 
@@ -338,7 +342,11 @@ async def get_area_profile(
 
     def _take(name: str, label: str) -> dict | list | None:
         if name not in results:
-            blocks[name] = BLOCK_SKIPPED
+            if matched and name in selected and name in {"finance", "infra"}:
+                blocks[name] = "empty"
+                caveats.append(f"{label} does not cover this administrative level.")
+            else:
+                blocks[name] = BLOCK_SKIPPED
             return None
         data, status = _unwrap(results[name], caveats, label)
         blocks[name] = status
@@ -423,7 +431,7 @@ async def get_area_profile(
         if latest:
             observations[key] = {k: v for k, v in latest.items() if not k.endswith("_php")}
             observations[key].update(
-                value=latest[key],
+                value=latest.get(key),
                 exact_place=True,
                 reference_period=latest["year"],
                 method=latest["standard"],
@@ -628,7 +636,9 @@ async def get_area_profile(
             local.PEOPLE: observations.get(local.PEOPLE, {}).get("value"),
         },
         "observations": observations,
-        "briefing": _brief(locality_name, observations, language, weather, hazard),
+        "briefing": _brief(
+            locality_name, observations, language, weather, hazard, national_reference
+        ),
         "finance": latest,
         "economy": {
             local.EMPLOYMENT: observations.get(local.EMPLOYMENT, {}).get("value"),

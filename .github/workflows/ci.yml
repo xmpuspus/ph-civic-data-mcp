@@ -106,7 +106,7 @@ jobs:
           names = zipfile.ZipFile(wheel).namelist()
           for required in (
               "ph_civic_data_mcp/server.py",
-              "ph_civic_data_mcp/sources/data/psgc.json.gz",
+              "ph_civic_data_mcp/sources/data/psgc.json.xz",
               "ph_civic_data_mcp/data/poverty_2025.csv",
               "ph_civic_data_mcp/data/employment.csv",
               "ph_civic_data_mcp/_mcp.py",

@@ -628,8 +628,8 @@ async def compare_areas(
 
     if resolved_count == len(locations) and not degraded_blocks:
         all_empty = all(
-            (profile.get("blocks") or {}).get(_METRIC_BLOCK[m]) == "empty"
-            for profile in gathered
+            row[m] is None and not (profile.get("observations") or {}).get(m, {}).get("qualifier")
+            for row, profile in zip(rows, gathered)
             for m in effective_metrics
         )
         data_status = "empty" if all_empty else DATA_STATUS_SUCCESS

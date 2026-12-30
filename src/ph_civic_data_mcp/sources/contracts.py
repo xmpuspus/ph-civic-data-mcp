@@ -159,11 +159,14 @@ def _award_page(body: bytes, requested: str) -> dict:
     for label in soup.select("label"):
         if label.get_text(" ", strip=True).strip(": ").casefold() == "awardee":
             supplier = label.find_next_sibling()
-            if supplier is not None and supplier.name == "label":
+            # PhilGEPS distinguishes the supplier value from contact labels by class.
+            if (
+                supplier is not None
+                and supplier.name == "label"
+                and "tamoha_twelvepx" in supplier.get("class", [])
+            ):
                 text = supplier.get_text(" ", strip=True)
-                if ":" not in text and not re.search(
-                    r"\b(contact person|address|telephone|e-mail)\b", text, re.I
-                ):
+                if ":" not in text and "@" not in text:
                     awardee = _text(text)
             break
     title = soup.select_one(".wrapped-long-string")

@@ -16,7 +16,7 @@ import re
 import sqlite3
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -846,11 +846,16 @@ def main() -> int:
         parser.error("--year must be between 2000 and 2100")
     options.output.mkdir(parents=True, exist_ok=True)
     failures = 0
-    with httpx.Client(
-        timeout=httpx.Timeout(45, connect=10),
-        headers={"User-Agent": USER_AGENT},
-        follow_redirects=False,
-    ) as client:
+    connection = (
+        nullcontext()
+        if options.directory is not None
+        else httpx.Client(
+            timeout=httpx.Timeout(45, connect=10),
+            headers={"User-Agent": USER_AGENT},
+            follow_redirects=False,
+        )
+    )
+    with connection as client:
         if options.directory is not None:
             # A local CSV cannot assert the exact URL of a downloaded export.
             # Retain the publisher catalog, locally_supplied flag and file digest.
@@ -882,7 +887,8 @@ def main() -> int:
         for system in systems:
             for quarter in quarters:
                 if (system, quarter) not in catalog:
-                    print(f"{system} Q{quarter}: catalog does not list a file.")
+                    origin = "local directory" if options.directory else "catalog"
+                    print(f"{system} Q{quarter}: {origin} does not list a file.")
         for (system, quarter), url in selected:
             label = _source_path(system, options.year, quarter)
             output = options.output / f"{label}.sqlite3"

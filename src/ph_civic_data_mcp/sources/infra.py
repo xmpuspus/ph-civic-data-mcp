@@ -32,6 +32,13 @@ def _matches_region(region: str, *fields: str) -> bool:
     # may give either part. Never match Region VII inside Region VIII.
     names = re.fullmatch(r"(.+?) \(([^)]+)\)", region)
     aliases = names.groups() if names else (region,)
+    # Prefer the portal's structured region over a similarly named municipality.
+    if fields and re.search(r"\bregion\s+[ivx]+(?:-[ab])?\b", fields[0], re.I):
+        fields = fields[:1]
+    if "caraga" in aliases and len(fields) > 1:
+        if fields[0].strip().casefold() == "caraga":
+            return True
+        aliases = ("region xiii",)
     return any(
         re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", field.casefold())
         for alias in aliases

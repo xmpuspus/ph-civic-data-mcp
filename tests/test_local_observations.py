@@ -306,3 +306,73 @@ def test_briefing_preserves_search_limits():
         line = autostitch._brief("Tacloban", {}, language, {}, hazard)["lines"][0]
         assert "100 km" in line and "11.24" in line and "M ≥ 1.0" in line
         assert "2026-12-01" in line and "2026-12-31" in line
+
+
+async def test_regional_alert_cannot_select_a_municipality_in_another_region():
+    from datetime import datetime, timezone
+
+    from ph_civic_data_mcp.sources.cross_source import _scope_alerts
+    from ph_civic_data_mcp.sources.infra import _matches_region
+    from ph_civic_data_mcp.sources.nasa_power import _sanitize
+    from ph_civic_data_mcp.sources.open_meteo_aq import get_air_quality
+
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    warning = {
+        "issued_at": "2026-12-09T00:00:00Z",
+        "expires_at": "2026-12-11T00:00:00Z",
+        "areas": ["Region XIII (Caraga)"],
+    }
+    place = await resolve_ph_location("Caraga, Davao Oriental")
+    assert not _scope_alerts([warning], [place], now)
+    region = await resolve_ph_location("Caraga, Philippines")
+    assert region["level"] == "region"
+    assert _scope_alerts([warning], [region], now)
+    assert not _matches_region("region xiii (caraga)", "Region XI", "Municipality of Caraga")
+    assert (await get_air_quality("City of Naga, Cebu"))["validation_error"]
+    assert _sanitize("31.0") == 31
+    with pytest.raises(ValueError):
+        _sanitize(float("nan"))
+
+
+async def test_ambiguous_place_skips_token_forecast(monkeypatch):
+    from ph_civic_data_mcp.sources import pagasa
+
+    monkeypatch.setenv("PAGASA_API_TOKEN", "fixture")
+    api = AsyncMock(side_effect=AssertionError("ambiguous place"))
+    monkeypatch.setattr(pagasa, "_pagasa_api_forecast", api)
+    result = await pagasa.get_weather_forecast("Cebu")
+    assert not result["days"]
+    api.assert_not_awaited()
+
+
+def test_national_only_briefing_and_blank_awardee():
+    from ph_civic_data_mcp.sources.contracts import _award_page
+
+    result = autostitch._brief("Barangay 1", {}, "en", {}, {}, {"poverty_incidence_pct": 6.4})
+    assert "coverage notes" in result["lines"][0]
+    row = _award_page(
+        b"""<label>Award Notice Number: 12</label>
+        <label>Notice Reference Number: 99</label>
+        <label>Awardee:</label><label>Contact email fixture@example.com</label>""",
+        "12",
+    )
+    assert row["corporate_awardee"] is None
+    assert "fixture@example.com" not in str(row)
+
+
+async def test_unsupported_geography_and_unreported_accounts_are_empty(monkeypatch):
+    result = await compare.compare_areas(["1380100001", "1380100002"], ["revenue_php"])
+    assert result["data_status"] == "empty"
+    assert all(block["finance"] == "empty" for block in result["blocks"].values())
+    monkeypatch.setattr(
+        autostitch,
+        "accounts",
+        AsyncMock(
+            return_value={
+                "data_status": "success",
+                "reports": [{"year": 2025, "standard": "fixture", "assets_php": 100}],
+            }
+        ),
+    )
+    result = await compare.compare_areas(["Tacloban", "Bacolod City"], ["revenue_php"])
+    assert result["data_status"] == "empty" and not result["upstream_error"]

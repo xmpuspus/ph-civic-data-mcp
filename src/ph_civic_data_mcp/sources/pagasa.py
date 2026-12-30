@@ -41,6 +41,7 @@ from ph_civic_data_mcp.utils.geo import (
     GeoResolveError,
     city_reference,
     normalize_region,
+    requires_place_check,
     resolve_to_coords,
 )
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
@@ -98,18 +99,7 @@ def _wind_direction(degrees: float | None) -> str | None:
 async def _forecast_point(location: str) -> tuple[float, float] | None:
     # A suffix in a qualified name may be a parent city, not the point the
     # caller requested. Only use authoritative point data for such names.
-    key = location.strip().casefold()
-    ambiguous_place_names = {
-        "batangas",
-        "cebu",
-        "davao",
-        "iloilo",
-        "naga",
-        "san fernando",
-        "san pedro",
-        "tarlac",
-    }
-    if "," in location or key.isdigit() or key in ambiguous_place_names:
+    if requires_place_check(location):
         try:
             place = await resolve_ph_location(location)
         except Exception as exc:
@@ -400,13 +390,7 @@ async def get_weather_forecast(
         return cache[key]
 
     token = os.environ.get("PAGASA_API_TOKEN")
-    if (
-        not explicit_point
-        and token
-        and "," not in location
-        and not location.isdigit()
-        and not any(word in location.casefold() for word in ("naga", "san fernando"))
-    ):
+    if not explicit_point and token and not requires_place_check(location):
         result = await _pagasa_api_forecast(location, days, token)
         if result:
             cache[key] = result

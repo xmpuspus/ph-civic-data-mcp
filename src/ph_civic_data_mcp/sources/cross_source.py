@@ -286,13 +286,26 @@ def _warning_keys(value: str) -> set[str]:
 
 def _scope_alerts(alerts: list, places: list[dict], now: datetime) -> list[dict]:
     """Match named whole areas or PSGC geocodes. Keep free-text fragments out."""
-    target_keys = {
-        key
-        for place in places
-        if place.get("level") in {"region", "province", "city", "municipality", "barangay"}
-        if place["level"] == "region" or unique_area_label(place.get("name") or "", place["level"])
-        for key in _warning_keys(place.get("name") or "")
-    } - {""}
+    target_keys = set()
+    region_keys = set()
+    for place in places:
+        level = place.get("level")
+        name = place.get("name") or ""
+        if level == "region":
+            region_keys.update(_warning_keys(name))
+        elif level in {"province", "city", "municipality", "barangay"} and unique_area_label(
+            name, level
+        ):
+            target_keys.update(_warning_keys(name))
+    target_keys.discard("")
+    region_keys.discard("")
+
+    def area_matches(label):
+        keys = _warning_keys(label)
+        if label.casefold().startswith("region ") or label.casefold() == "caraga":
+            return bool(keys & region_keys)
+        return bool(keys & (target_keys | region_keys))
+
     target_codes = {
         str(place[k])
         for place in places
@@ -315,7 +328,7 @@ def _scope_alerts(alerts: list, places: list[dict], now: datetime) -> list[dict]
         if area_codes:
             applies = bool(area_codes & target_codes)
         else:
-            applies = any(_warning_keys(area) & target_keys for area in alert.get("areas") or [])
+            applies = any(area_matches(area) for area in alert.get("areas") or [])
         if applies:
             matched.append(alert)
     return matched

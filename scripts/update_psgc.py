@@ -11,14 +11,14 @@ import json
 import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from gzip import compress, decompress
+from lzma import compress, decompress
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
 API = "https://psgc.billyjamesramos.com/api/v1"
 PSA = "https://psa.gov.ph/classification/psgc"
-DATAFILE = Path(__file__).resolve().parents[1] / "src/ph_civic_data_mcp/sources/data/psgc.json.gz"
+DATAFILE = Path(__file__).resolve().parents[1] / "src/ph_civic_data_mcp/sources/data/psgc.json.xz"
 LEVEL_COUNTERS = {
     "region": "regions",
     "province": "provinces",
@@ -179,7 +179,9 @@ def update(edition, output):
             raise ValueError(f"PSGC reported {key} count conflicts with PSA's published total")
     print(dict(validate(records, expected)))
     if output.exists():
-        report_changes(json.loads(decompress(output.read_bytes()))["records"], records)
+        report_changes(
+            list(zip(*json.loads(decompress(output.read_bytes()))["columns"], strict=True)), records
+        )
     publication = {
         "edition": edition,
         "as_of": metadata["asOf"],
@@ -191,13 +193,13 @@ def update(edition, output):
         "attribution": metadata["attribution"],
         "license": "CC BY 4.0 (Philippine Statistics Authority, unless otherwise stated)",
         "counts": expected,
-        "records": records,
+        "columns": list(zip(*records, strict=True)),
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary_output = output.with_suffix(".tmp")
     temporary_output.write_bytes(
         compress(
-            json.dumps(publication, separators=(",", ":"), ensure_ascii=False).encode(), mtime=0
+            json.dumps(publication, separators=(",", ":"), ensure_ascii=False).encode(), preset=6
         )
     )
     temporary_output.replace(output)

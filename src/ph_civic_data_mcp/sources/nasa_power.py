@@ -6,10 +6,12 @@ https://power.larc.nasa.gov/docs/services/api/temporal/daily/
 
 from __future__ import annotations
 
-from datetime import date as date_cls, datetime, timedelta, timezone
+from datetime import date as date_cls
+from datetime import datetime, timedelta, timezone
+from math import isfinite
 
-from ph_civic_data_mcp.models.climate import SolarClimate, SolarClimateDay
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.models.climate import SolarClimate, SolarClimateDay
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
 from ph_civic_data_mcp.utils.envelope import DATA_STATUS_INDETERMINATE, failure_result
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
@@ -42,9 +44,12 @@ def _yyyymmdd_to_date(s: str) -> date_cls | None:
 def _sanitize(val: float | None) -> float | None:
     if val is None:
         return None
-    if val <= -999:
-        return None
-    return float(val)
+    if isinstance(val, bool):
+        raise ValueError("Boolean observation")
+    number = float(val)
+    if not isfinite(number):
+        raise ValueError("Nonfinite observation")
+    return None if number <= -999 else number
 
 
 def _as_dict(value: object) -> dict:
@@ -251,6 +256,20 @@ async def get_solar_and_climate(
     precip = _as_dict(data.get("PRECTOTCORR"))
     wind = _as_dict(data.get("WS2M"))
 
+    try:
+        for series in (solar, t2m, precip, wind):
+            for value in series.values():
+                _sanitize(value)
+    except (TypeError, ValueError, OverflowError):
+        return failure_result(
+            "NASA POWER",
+            NASA_POWER_URL,
+            "Malformed numeric climate record.",
+            data_status=DATA_STATUS_INDETERMINATE,
+            latitude=latitude,
+            longitude=longitude,
+            days=[],
+        )
     dates = sorted(set(solar) | set(t2m) | set(precip) | set(wind))
     days: list[SolarClimateDay] = []
     for key in dates:

@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
-from gzip import open as open_gzip
+from lzma import LZMAError
+from lzma import open as open_xz
 from pathlib import Path
 
 from ph_civic_data_mcp._mcp import mcp
@@ -25,7 +26,7 @@ from ph_civic_data_mcp.utils.envelope import (
 
 PSGC_BASE = "https://psa.gov.ph/classification/psgc"
 PSGC_LICENSE = "CC BY 4.0 (Philippine Statistics Authority, unless otherwise stated)"
-_SNAPSHOT = Path(__file__).parent / "data" / "psgc.json.gz"
+_SNAPSHOT = Path(__file__).parent / "data" / "psgc.json.xz"
 _CODE_RE = re.compile(r"[0-9]{1,10}")
 _NAMED_LEVEL = re.compile(r"^(barangay|brgy\.?|city of|municipality of|province of)\s+(.+)$", re.I)
 _END_LEVEL = re.compile(r"^(.+?)\s+(city|municipality|province)$", re.I)
@@ -234,12 +235,12 @@ def _qualifier_matches(place: Place, qualifier: str) -> bool:
 @lru_cache(maxsize=1)
 def _load_index() -> Index:
     try:
-        with open_gzip(_SNAPSHOT, "rt", encoding="utf-8") as source:
+        with open_xz(_SNAPSHOT, "rt", encoding="utf-8") as source:
             payload = json.load(source)
-        index = Index(payload, payload.pop("records"))
+        index = Index(payload, list(zip(*payload.pop("columns"), strict=True)))
         index.source()
         return index
-    except (OSError, EOFError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, LZMAError, EOFError, ValueError, KeyError, TypeError) as exc:
         raise PSGCFetchError("Cannot read the installed PSGC data. Reinstall the package.") from exc
 
 
@@ -295,7 +296,7 @@ def _resolve_candidates(index: Index, query: str) -> tuple[list[Place], float]:
             parts = list(numbered_barangay.groups())
     if _CODE_RE.fullmatch(parts[0]):
         return _ordered(index.match_code(parts[0]), parts[1:], index), 1.0
-    if whole == "caraga":
+    if len(parts) == 1 and _normal(parts[0]) == "caraga":
         return index.match_code("1600000000"), 1.0
     first = LOCATION_ALIASES.get(_normal(parts[0]), parts[0])
     name, level = _query_parts(first)

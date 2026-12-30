@@ -114,7 +114,7 @@ async def test_missing_code_is_distinct_from_an_unreadable_snapshot(monkeypatch,
     assert missing["upstream_error"] is False
     assert missing["chain"] == []
 
-    path = tmp_path / "psgc.json.gz"
+    path = tmp_path / "psgc.json.xz"
     path.write_text("not a PSGC snapshot")
     with monkeypatch.context() as patch:
         patch.setattr(psgc, "_SNAPSHOT", path)

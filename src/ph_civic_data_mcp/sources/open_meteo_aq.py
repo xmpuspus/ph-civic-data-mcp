@@ -9,11 +9,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from ph_civic_data_mcp.models.climate import AirQuality
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.models.climate import AirQuality
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
 from ph_civic_data_mcp.utils.envelope import failure_result
-from ph_civic_data_mcp.utils.geo import city_to_coords
+from ph_civic_data_mcp.utils.geo import GeoResolveError, resolve_to_coords
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
 
 OPEN_METEO_AQ_URL = "https://air-quality-api.open-meteo.com/v1/air-quality"
@@ -98,7 +98,15 @@ async def get_air_quality(location: str) -> dict:
     if ckey in cache:
         return cache[ckey]
 
-    coords = city_to_coords(location)
+    try:
+        coords = await resolve_to_coords(location)
+    except GeoResolveError as exc:
+        return failure_result(
+            "Open-Meteo Air Quality",
+            OPEN_METEO_AQ_URL,
+            f"Could not resolve coordinates ({exc}).",
+            location=location,
+        )
     if coords is None:
         return failure_result(
             "Open-Meteo Air Quality",

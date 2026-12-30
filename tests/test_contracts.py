@@ -31,7 +31,7 @@ async def test_official_award_matches_ids_and_excludes_contact_fields(monkeypatc
         <div><label>Notice Reference Number:</label>179392
         <label>Approved Budget for the Contract:</label><br><div>PHP 709,522.14</div>
         <label>Delivery/Project Location:</label>Quezon</div>
-        <div><label>Awardee:</label><label>Fixtures Company</label>
+        <div><label>Awardee:</label><label class="tamoha_twelvepx">Fixtures Company</label>
         <label>Address:</label>Contact Address</div>
         <div><label>Contract Amount:</label>PHP 703,884.82
         <label>Award Date:</label>29-Dec-2026
@@ -301,6 +301,7 @@ def test_local_import_does_not_depend_on_catalog(monkeypatch, tmp_path):
         raise AssertionError("Local imports must not call the catalog")
 
     monkeypatch.setattr(httpx.Client, "get", offline)
+    monkeypatch.setattr(httpx, "Client", offline)
     monkeypatch.setattr(
         sys,
         "argv",

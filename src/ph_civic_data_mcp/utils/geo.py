@@ -238,6 +238,18 @@ class GeoResolveError(RuntimeError):
     """
 
 
+def requires_place_check(location: str) -> bool:
+    """Do not use an unqualified city lookup for these locations."""
+    key = location.strip().casefold()
+    return (
+        "," in key
+        or key.isdigit()
+        or key in {"cebu", "batangas", "davao", "iloilo", "tarlac", "san pedro", "cotabato"}
+        or "naga" in key
+        or "san fernando" in key
+    )
+
+
 async def resolve_to_coords(query: str) -> tuple[float, float] | None:
     """Async resolver: try PSGC name canonicalisation, then CITY_COORDS.
 
@@ -255,11 +267,7 @@ async def resolve_to_coords(query: str) -> tuple[float, float] | None:
         return None
 
     direct = city_to_coords(query)
-    if (
-        direct is not None
-        and "," not in query
-        and not any(key in query.casefold() for key in ("naga", "san fernando"))
-    ):
+    if direct is not None and not requires_place_check(query):
         return direct
 
     from ph_civic_data_mcp.sources.psgc import resolve_ph_location
@@ -274,7 +282,11 @@ async def resolve_to_coords(query: str) -> tuple[float, float] | None:
         detail = caveats[0] if caveats else "PSGC API unavailable"
         raise GeoResolveError(detail)
 
-    if not isinstance(resolved, dict) or not resolved.get("matched", True):
+    if (
+        not isinstance(resolved, dict)
+        or not resolved.get("matched", True)
+        or resolved.get("ambiguous")
+    ):
         return None
     name = resolved.get("name")
     if not name:
