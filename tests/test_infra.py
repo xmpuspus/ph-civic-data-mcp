@@ -338,20 +338,12 @@ async def test_summarize_infra_spending_upstream_failure_sets_data_status(monkey
     assert summary["rules_not_computable"]
 
 
-# --- R2.9 per-capita scoping: withhold the rate below MIN_SAMPLE_FOR_PER_CAPITA ---
-
-
-def test_infra_sample_coverage_below_threshold():
-    coverage = infra_module.infra_sample_coverage(6)
+@pytest.mark.parametrize("count", [0, 6, 500, 1000])
+def test_infra_sample_size_cannot_establish_geographic_coverage(count):
+    coverage = infra_module.infra_sample_coverage(count)
     assert coverage["sufficient_for_per_capita"] is False
-    assert coverage["coverage_caveat"] is not None
-    assert "6" in coverage["coverage_caveat"]
-
-
-def test_infra_sample_coverage_at_or_above_threshold():
-    coverage = infra_module.infra_sample_coverage(infra_module.MIN_SAMPLE_FOR_PER_CAPITA)
-    assert coverage["sufficient_for_per_capita"] is True
-    assert coverage["coverage_caveat"] is None
+    assert str(count) in coverage["coverage_caveat"]
+    assert "per-capita rate is unknown" in coverage["coverage_caveat"]
 
 
 @pytest.mark.asyncio

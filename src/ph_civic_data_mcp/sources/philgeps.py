@@ -1,25 +1,18 @@
-"""PhilGEPS — government procurement notices.
-
-Landmine (from validation log):
-- 9: open.philgeps.gov.ph does not expose filterable API or bulk xlsx publicly.
-  The spec's xlsx streaming approach remains the target when/if files become
-  available; today we fall back to scraping the public Indexes listing
-  (latest ~100 bid notices) and filter in-memory. Keyword/agency/region
-  filters operate on that window. Documented clearly in tool docstrings.
-- 10: explicit cache key via cache_key()
-"""
+"""The latest open notices on the PhilGEPS public listing."""
 
 from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from datetime import date as date_cls, datetime, timezone
+from datetime import date as date_cls
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 from dateutil import parser as date_parser
 
-from ph_civic_data_mcp.models.procurement import ProcurementRecord
 from ph_civic_data_mcp._mcp import mcp
+from ph_civic_data_mcp.models.procurement import ProcurementRecord
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
 from ph_civic_data_mcp.utils.envelope import (
     DATA_STATUS_SUCCESS,
@@ -75,6 +68,45 @@ def _parse_phil_date(text: str) -> date_cls | None:
         return None
 
 
+def _request_date(text: str) -> date_cls | None:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+        return None
+    try:
+        return date_cls.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _tender_url(ref: str, href: str) -> str | None:
+    if not re.fullmatch(r"[0-9]{1,16}", ref):
+        return None
+    try:
+        parsed = urlsplit(href)
+    except ValueError:
+        return None
+    path = f"/Indexes/viewLiveTenderDetails/{ref}"
+    if parsed.path.rstrip("/") != path:
+        return None
+    if parsed.netloc not in {"", "philgeps.gov.ph", "www.philgeps.gov.ph"}:
+        return None
+    if parsed.scheme not in {"", "https"}:
+        return None
+    return f"https://philgeps.gov.ph{path}"
+
+
+def _listing_coverage(records: list[ProcurementRecord]) -> dict:
+    times = [r.date_published for r in records if r.date_published is not None]
+    return {
+        "scope": "first page of the PhilGEPS open-opportunities listing",
+        "notices_examined": len(records),
+        "first_publication_date": min(times).isoformat() if times else None,
+        "last_publication_date": max(times).isoformat() if times else None,
+        "undated_notices": len(records) - len(times),
+        "complete_historical_coverage": False,
+        "region_scope": "procuring agency",
+    }
+
+
 async def _fetch_notices() -> list[ProcurementRecord]:
     key = cache_key({"endpoint": "notices_v1"})
     cache = CACHES["philgeps_data"]
@@ -92,12 +124,15 @@ async def _fetch_notices() -> list[ProcurementRecord]:
         raise RuntimeError("PhilGEPS Indexes page has no table (HTML drift?)")
 
     rows = tables[0].find_all("tr")
+    retrieved_at = _now()
     records: list[ProcurementRecord] = []
     for row in rows[1:]:
         cells = [c.get_text(" ", strip=True) for c in row.find_all(["td", "th"])]
         if len(cells) < 7:
             continue
         ref, title, mode, classification, agency, pub_date, close_date = cells[:7]
+        link = row.find("a", href=True)
+        url = _tender_url(ref, str(link["href"])) if link is not None else None
         records.append(
             ProcurementRecord(
                 reference_number=ref or None,
@@ -105,11 +140,15 @@ async def _fetch_notices() -> list[ProcurementRecord]:
                 agency=agency or "(unknown)",
                 region=None,
                 mode_of_procurement=mode or None,
+                classification=classification or None,
                 approved_budget=None,
                 currency="PHP",
                 status="Open" if close_date else None,
                 date_published=_parse_phil_date(pub_date),
+                closing_date=_parse_phil_date(close_date),
                 award_date=None,
+                source_url=url or PHILGEPS_INDEX_URL,
+                fetched_at=retrieved_at,
             )
         )
 
@@ -141,10 +180,9 @@ async def search_procurement(
 ) -> list[dict] | dict:
     """Search PH government procurement from PhilGEPS open data.
 
-    Note: the PhilGEPS public portal does not expose server-side search for
-    external clients, so this tool fetches the latest ~100 bid notices and
-    filters them in-memory. Data is cached 6 hours. Keyword/agency/region
-    filters are applied client-side (case-insensitive substring match).
+    Searches one page of current bid notices (about 100). Use
+    query_procurement_archive for dated bulk procurement records. Region
+    matches procuring agency text when the listing lacks a region field.
     Examples:
 
       search_procurement(keyword="flood")
@@ -168,7 +206,7 @@ async def search_procurement(
     """
     limit = max(1, min(int(limit), 100))
 
-    from_date = _parse_phil_date(date_from) if date_from else None
+    from_date = _request_date(date_from) if date_from else None
     if date_from and from_date is None:
         return failure_result(
             "PhilGEPS",
@@ -178,12 +216,22 @@ async def search_procurement(
             validation_error=True,
             results=[],
         )
-    to_date = _parse_phil_date(date_to) if date_to else None
+    to_date = _request_date(date_to) if date_to else None
     if date_to and to_date is None:
         return failure_result(
             "PhilGEPS",
             PHILGEPS_INDEX_URL,
             f"date_to {date_to!r} is not a valid date; use YYYY-MM-DD.",
+            license=PHILGEPS_LICENSE,
+            validation_error=True,
+            results=[],
+        )
+
+    if from_date and to_date and from_date > to_date:
+        return failure_result(
+            "PhilGEPS",
+            PHILGEPS_INDEX_URL,
+            "date_from must be on or before date_to.",
             license=PHILGEPS_LICENSE,
             validation_error=True,
             results=[],
@@ -206,9 +254,17 @@ async def search_procurement(
     region_lc = region.lower().strip() if region else None
 
     results: list[dict] = []
+    coverage = _listing_coverage(records)
     undated_dropped = 0
     for record in records:
-        haystack = f"{record.title} {record.agency} {record.mode_of_procurement or ''}".lower()
+        haystack = " ".join(
+            (
+                record.title,
+                record.agency,
+                record.mode_of_procurement or "",
+                record.classification or "",
+            )
+        ).lower()
         if kw_lc and kw_lc not in haystack:
             continue
         if agency_lc and agency_lc not in record.agency.lower():
@@ -228,7 +284,9 @@ async def search_procurement(
         results.append(
             {
                 **record.model_dump(mode="json"),
-                "data_retrieved_at": retrieved_at.isoformat(),
+                "source_url": record.source_url or PHILGEPS_INDEX_URL,
+                "data_retrieved_at": (record.fetched_at or retrieved_at).isoformat(),
+                "coverage": coverage,
             }
         )
         if len(results) >= limit:
@@ -405,6 +463,8 @@ async def get_procurement_summary(
             for a, c in sorted(agency_totals.items(), key=lambda kv: -kv[1])[:10]
         ],
         "reference_period": {"from": reference_from, "to": reference_to},
+        "coverage": _listing_coverage(records),
+        "source_url": PHILGEPS_INDEX_URL,
         "note": (
             "Summary computed over latest ~100 PhilGEPS bid notices (6h cache). "
             "Approved budget totals are not published in the open listing."
