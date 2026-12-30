@@ -196,22 +196,24 @@ async def test_truncated_event_row_invalidates_coverage(monkeypatch):
     assert not CACHES["phivolcs_earthquakes"]
 
 
-@pytest.mark.parametrize("broken_depth", [True, False])
-async def test_empty_filtered_result_preserves_feed_coverage(monkeypatch, broken_depth):
+@pytest.mark.parametrize("missing", [None, 0, 1, 2, 3, 4])
+async def test_empty_filtered_result_preserves_feed_coverage(monkeypatch, missing):
     header = _row("Date - Time", "Latitude", "Longitude", "Depth", "Magnitude", "Location")
     rows = [
         _row(f"{d:02} January 2026 - 10:00 AM", "14.6", "120.9", "12", "2", "Manila")
         for d in (1, 5, 10)
     ]
-    depth = "" if broken_depth else "15"
-    rows.append(_row("20 January 2026 - 10:00 AM", "14.6", "120.9", depth, "5", "Manila"))
+    event = ["20 January 2026 - 10:00 AM", "14.6", "120.9", "15", "5", "Manila"]
+    if missing is not None:
+        event[missing] = ""
+    rows.extend([header, _row(*([""] * 6)), _row(*event)])
 
     async def get(*args, **kwargs):
         return _page(_table(header, rows))
 
     monkeypatch.setattr(phivolcs_module, "fetch_with_retry", get)
     filtered = await phivolcs_module.get_latest_earthquakes(min_magnitude=4)
-    if broken_depth:
+    if missing is not None:
         assert filtered["data_status"] == "indeterminate"
         assert filtered["results"] == []
         assert not CACHES["phivolcs_earthquakes"]

@@ -179,18 +179,14 @@ async def _fetch_earthquake_list() -> list[dict]:
     min_cells = max(column_map.values()) + 1
     for row in rows[1:]:
         cells = row.find_all(["td", "th"])
-        if len(cells) < min_cells:
-            if (
-                len(cells) > column_map["date"]
-                and parse_phivolcs_time(cells[column_map["date"]].get_text(" ", strip=True))
-                is not None
-            ):
-                data_row_count += 1
-            continue
-        datetime_text = cells[column_map["date"]].get_text(" ", strip=True)
-        if not datetime_text or "date" in datetime_text.lower():
+        # Only empty spacers and repeated headers are outside the event count.
+        fields = [cell.get_text(" ", strip=True) for cell in cells]
+        if not any(fields) or [field.lower() for field in fields] == target_header_cells:
             continue
         data_row_count += 1
+        if len(cells) < min_cells:
+            continue
+        datetime_text = fields[column_map["date"]]
 
         bulletin_href = None
         link = row.find("a", href=True)
