@@ -276,7 +276,9 @@ def _ordered(places: list[Place], qualifier_parts: list[str], index: Index) -> l
     )
 
 
-def _resolve_candidates(index: Index, query: str) -> tuple[list[Place], float]:
+def _resolve_candidates(
+    index: Index, query: str, *, fuzzy: bool = True
+) -> tuple[list[Place], float]:
     if _CODE_RE.fullmatch(query):
         return index.match_code(query), 1.0
     whole = _normal(query)
@@ -311,7 +313,7 @@ def _resolve_candidates(index: Index, query: str) -> tuple[list[Place], float]:
     if direct:
         return direct, 1.0
     # Qualified place names must actually match their named area and parents.
-    if qualifiers or level == "barangay" or len(name) < 4:
+    if not fuzzy or qualifiers or level == "barangay" or len(name) < 4:
         return [], 0.0
 
     scores: dict[Place, float] = {}
@@ -339,6 +341,14 @@ def known_city(query: str) -> bool:
     """Check a local coordinate key directly against the bundled city index."""
     places, score = _resolve_candidates(_load_index(), query)
     return score == 1 and len(places) == 1 and places[0].level == "city"
+
+
+def exact_area_code(text: str) -> str | None:
+    """Resolve a whole CAP area label without guessing from similar names."""
+    if not text or len(text) > 200:
+        return None
+    places, _ = _resolve_candidates(_load_index(), text.strip(), fuzzy=False)
+    return places[0].code if len(places) == 1 else None
 
 
 def unique_area_label(text: str, level: str) -> bool:

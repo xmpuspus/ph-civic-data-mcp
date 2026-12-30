@@ -29,6 +29,7 @@ from ph_civic_data_mcp.sources.pagasa_warnings import (
     fetch_cap_alerts,
     parse_timestamp,
 )
+from ph_civic_data_mcp.sources.psgc import exact_area_code
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
 from ph_civic_data_mcp.utils.envelope import (
     DATA_STATUS_INDETERMINATE,
@@ -732,9 +733,6 @@ async def get_weather_alerts(region: str | None = None) -> list[dict] | dict:
     key = cache_key({"endpoint": "alerts"})
     cache = CACHES["pagasa_alerts"]
     now = _now()
-    if cache.get(key) == []:
-        return []
-
     try:
         response = await fetch_with_retry(CLIENT, "GET", PAGASA_MAIN_URL)
         response.raise_for_status()
@@ -743,6 +741,9 @@ async def get_weather_alerts(region: str | None = None) -> list[dict] | dict:
         log_stderr(f"get_weather_alerts error: {exc}")
         page_error = type(exc).__name__
     else:
+        # Reuse a negative parse only if the just-fetched page is identical.
+        if cache.get(key) == response.text:
+            return []
         page = BeautifulSoup(response.text, "lxml")
         panels = page.select(".active-alerts")
         if panels and all(
@@ -752,7 +753,7 @@ async def get_weather_alerts(region: str | None = None) -> list[dict] | dict:
             )
             for panel in panels
         ):
-            cache[key] = []
+            cache[key] = response.text
             return []
 
     try:
@@ -793,6 +794,10 @@ async def _filter_warnings(records: list[dict], region: str | None) -> list[dict
     def matches(area):
         if area["psgc_codes"]:
             return bool(codes.intersection(area["psgc_codes"]))
-        return (normalize_region(area["area_description"]) or "").casefold() == wanted
+        label = area["area_description"]
+        if (normalize_region(label) or "").casefold() == wanted:
+            return True
+        code = place.get("psgc_10digit_code")
+        return bool(code and exact_area_code(normalize_region(label) or "") == code)
 
     return [w for w in records if any(matches(area) for area in w["affected_areas"])]

@@ -148,3 +148,56 @@ async def test_effective_warning_precedes_event_onset_and_keeps_area_codes(monke
         {"area_description": "National Capital Region", "psgc_codes": ["1300000000"]},
         {"area_description": "City of Manila", "psgc_codes": []},
     ]
+
+
+@pytest.mark.asyncio
+async def test_warning_replaces_empty_page_for_equivalent_region_labels(monkeypatch):
+    cache = CACHES["pagasa_alerts"]
+    cache.clear()
+    monkeypatch.setattr(pagasa, "_now", lambda: NOW)
+
+    class Homepage:
+        text = (
+            '<div class="active-alerts"><p class="no-active-warnings">No Active Warnings</p></div>'
+        )
+
+        def raise_for_status(self):
+            pass
+
+    async def homepage(*args, **kwargs):
+        return Homepage()
+
+    async def download(url):
+        return (
+            _xml()
+            .replace(b"National Capital Region", b"Eastern Visayas")
+            .replace(
+                b"<geocode><valueName>PSGC</valueName><value>1300000000</value></geocode>", b""
+            )
+        )
+
+    monkeypatch.setattr(pagasa, "fetch_with_retry", homepage)
+    monkeypatch.setattr(cap, "_download", download)
+    try:
+        assert await pagasa.get_weather_alerts("0800000000") == []
+        Homepage.text = "<div class='active-alerts'>Warning issued</div>"
+        for query in ("0800000000", "Region VIII (Eastern Visayas)", "Eastern Visayas", "Region 8"):
+            assert [w["identifier"] for w in await pagasa.get_weather_alerts(query)] == ["warning"]
+        assert await pagasa.get_weather_alerts("Region VII") == []
+    finally:
+        cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_every_region_matches_its_own_named_warning_only():
+    from ph_civic_data_mcp.sources.psgc import list_admin_units
+
+    regions = await list_admin_units(level="region")
+    warnings = [
+        {"affected_areas": [{"psgc_codes": [], "area_description": place["name"]}]}
+        for place in regions
+    ]
+    assert len(regions) == 18
+    for place, warning in zip(regions, warnings, strict=True):
+        for query in (place["psgc_code"], place["psgc_10digit_code"], place["name"]):
+            assert await pagasa._filter_warnings(warnings, query) == [warning]
