@@ -295,3 +295,82 @@ async def test_failed_middle_subset_preserves_successful_windows(capped_ornl):
     retry = await modis_module.get_vegetation_index(*args)
     assert len(calls) == 12 and not retry.get("upstream_error")
     assert len(CACHES["modis_ndvi"]) == 1
+
+
+@pytest.mark.parametrize(
+    "start,end,status",
+    [
+        ("2026-12-02", "2026-12-02", "empty"),
+        ("2027-01-31", "2027-01-01", "empty"),
+        ("2028-01-03", "2027-01-01", "invalid_request"),
+    ],
+)
+async def test_terra_after_acquisition_skips_ornl(monkeypatch, start, end, status):
+    calls = []
+
+    async def unexpected(*args, **kwargs):
+        calls.append(kwargs)
+        raise httpx.ReadTimeout("unexpected request")
+
+    monkeypatch.setattr(modis_module, "fetch_with_retry", unexpected)
+    result = await modis_module.get_vegetation_index(7.07, 125.61, start, end)
+    assert not calls
+    assert result["data_status"] == status and not result["upstream_error"]
+    assert result["validation_error"] == (status == "invalid_request")
+    assert result["samples"] == []
+    assert (result["latitude"], result["longitude"]) == (7.07, 125.61)
+    assert result["product"] == "MOD13Q1" and result["source"] == "NASA MODIS via ORNL DAAC"
+    assert result["band"] == "NDVI+EVI (250m, 16-day composite)" and result["data_retrieved_at"]
+    if status == "empty":
+        assert "December 1, 2026" in result["caveats"][0]
+        assert "water" not in result["caveats"][0]
+
+
+@pytest.mark.parametrize("mode", ["success", "partial", "failure", "empty"])
+async def test_terra_mixed_window_preserves_archive(monkeypatch, mode):
+    ends = []
+
+    async def fetch(client, method, url, *, params, headers):
+        ends.append(params["endDate"])
+        band = params["band"]
+        if mode == "failure" or (mode == "partial" and "EVI" in band):
+            raise httpx.ReadTimeout("fixture timeout")
+        rows = [
+            {"calendar_date": day, "band": band, "data": [value]}
+            for day, value in [("2026-11-01", 0), ("2026-11-17", 2500)]
+        ]
+        return _json_response(method, url, {"subset": [] if mode == "empty" else rows})
+
+    monkeypatch.setattr(modis_module, "fetch_with_retry", fetch)
+    args = (7.07, 125.61, "2027-01-31", "2026-11-01")
+    result = await modis_module.get_vegetation_index(*args)
+    assert ends == ["A2026335", "A2026335"]
+    assert any("December 1, 2026" in c for c in result["caveats"])
+    if mode in ("failure", "partial"):
+        assert result["data_status"] == "unavailable" and result["upstream_error"]
+        assert any("fixture timeout" in c for c in result["caveats"])
+        assert not CACHES["modis_ndvi"]
+    else:
+        assert not result.get("upstream_error")
+        assert await modis_module.get_vegetation_index(*args) == result
+        assert len(ends) == 2
+        historical = await modis_module.get_vegetation_index(
+            7.07, 125.61, "2026-11-01", "2026-12-01"
+        )
+        assert len(ends) == 4
+        assert historical["samples"] == result["samples"]
+        assert not any("Terra" in c for c in historical.get("caveats", []))
+    if mode in ("failure", "empty"):
+        assert result["samples"] == []
+    else:
+        assert [s["ndvi"] for s in result["samples"]] == [0.0, 0.25]
+        expected = [None, None] if mode == "partial" else [0.0, 0.25]
+        assert [s["evi"] for s in result["samples"]] == expected
+
+
+async def test_terra_last_acquisition_day_still_queries_archive(capped_ornl):
+    _, calls, _ = capped_ornl
+    result = await modis_module.get_vegetation_index(7.07, 125.61, "2026-12-01", "2026-12-01")
+    assert len(calls) == 2
+    assert all(start == end == date(2026, 12, 1) for _, start, end in calls)
+    assert "water" in result["caveats"][0]

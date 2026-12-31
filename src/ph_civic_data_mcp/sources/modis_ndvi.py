@@ -13,7 +13,11 @@ from datetime import date as date_cls
 from ph_civic_data_mcp._mcp import mcp
 from ph_civic_data_mcp.models.climate import VegetationIndex, VegetationSample
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
-from ph_civic_data_mcp.utils.envelope import DATA_STATUS_UNAVAILABLE, failure_result
+from ph_civic_data_mcp.utils.envelope import (
+    DATA_STATUS_EMPTY,
+    DATA_STATUS_UNAVAILABLE,
+    failure_result,
+)
 from ph_civic_data_mcp.utils.http import CLIENT, fetch_with_retry, log_stderr
 
 ORNL_BASE = "https://modis.ornl.gov/rst/api/v1"
@@ -25,6 +29,14 @@ NDVI_SCALE = 0.0001  # MOD13Q1 scale factor
 # Same cap nasa_power.py uses. With no cap, a 45-year span went to both band
 # queries at once, one request each holding the full ORNL time series.
 MAX_SPAN_DAYS = 366
+
+# NASA LP DAAC, https://forum.earthdata.nasa.gov/viewtopic.php?t=8395
+_TERRA_LAST_ACQUISITION = date_cls(2026, 12, 1)
+_TERRA_NOTICE = (
+    "Terra stopped collecting new observations on December 1, 2026. "
+    "The last available MOD13Q1 composite date may vary. Observations acquired "
+    "through that day may still be processed later. Use earlier dates for historical data."
+)
 
 
 def _now() -> datetime:
@@ -152,8 +164,9 @@ async def get_vegetation_index(
     """Query the historical Terra MODIS MOD13Q1 NDVI and EVI archive for a point.
 
     Terra stopped collecting new observations on December 1, 2026. The archive
-    remains available, and some products from observations acquired before the
-    cutoff may still be delivered afterward.
+    may receive products processed later from observations through that date.
+    Later-only ranges return data_status "empty" without contacting ORNL.
+    Mixed ranges query the historical portion and explain the cutoff.
 
     NDVI (Normalized Difference Vegetation Index) ranges -1 to 1. Higher
     values indicate denser healthy vegetation. EVI is more sensitive in
@@ -255,6 +268,19 @@ async def get_vegetation_index(
             samples=[],
         )
 
+    if sd > _TERRA_LAST_ACQUISITION:
+        return failure_result(
+            "NASA MODIS via ORNL DAAC",
+            f"{ORNL_BASE}/{PRODUCT}/subset",
+            _TERRA_NOTICE,
+            data_status=DATA_STATUS_EMPTY,
+            latitude=latitude,
+            longitude=longitude,
+            product=PRODUCT,
+            band="NDVI+EVI (250m, 16-day composite)",
+            samples=[],
+        )
+
     ckey = cache_key(
         {
             "tool": "modis",
@@ -271,7 +297,9 @@ async def get_vegetation_index(
     band_errors: list[str] = []
     entries: list[tuple[str, str, float]] = []
     successful_subsets = 0
-    for start, end in _subset_windows(sd, ed):
+    archive_end = min(ed, _TERRA_LAST_ACQUISITION)
+    coverage = [_TERRA_NOTICE] if ed > archive_end else []
+    for start, end in _subset_windows(sd, archive_end):
         for band in (NDVI_BAND.lstrip("_"), EVI_BAND.lstrip("_")):
             try:
                 payload = await _fetch_subset(
@@ -288,7 +316,7 @@ async def get_vegetation_index(
         return failure_result(
             "NASA MODIS via ORNL DAAC",
             f"{ORNL_BASE}/{PRODUCT}/subset",
-            f"MODIS ORNL subset failed for both bands: {'; '.join(band_errors)}",
+            [f"MODIS ORNL subset failed for both bands: {'; '.join(band_errors)}", *coverage],
             latitude=latitude,
             longitude=longitude,
             product=PRODUCT,
@@ -318,7 +346,7 @@ async def get_vegetation_index(
         data_retrieved_at=_now(),
     ).model_dump(mode="json")
 
-    caveats: list[str] = list(band_errors)
+    caveats: list[str] = [*band_errors, *coverage]
     if not ordered and not band_errors:
         caveats.append(
             "No MODIS composites returned. Pixel may be over water, or the date "
