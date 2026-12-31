@@ -393,6 +393,43 @@ _ANNOTATIONS = {
 }
 
 
+def _sawata_rename(index: Index, query: str) -> Place | None:
+    # PSA Q2 2026, RA 11814. Sawata changed levels as a name, so these
+    # historical addresses must never become bare aliases or parent keys.
+    if index.metadata["edition"] != "2026-Q3":
+        return None
+    parts = [" ".join(part.lower().split()) for part in query.split(",")]
+    if len(parts) not in (2, 3) or any(
+        not re.fullmatch(r"(?:brgy\. )?[a-z ]+", part) for part in parts
+    ):
+        return None
+    province, parent = _query_parts(parts[-1]), _query_parts(parts[-2])
+    if province not in {("davao del norte", None), ("davao del norte", "province")}:
+        return None
+    if parent != ("san isidro", "municipality") and not (
+        len(parts) == 3 and parent == ("san isidro", None)
+    ):
+        return None
+    municipality = index.places.get("1102324000")
+    if not municipality or (municipality.name, municipality.level, municipality.parent) != (
+        "Sawata",
+        "municipality",
+        "1102300000",
+    ):
+        return None
+    if len(parts) == 2:
+        return municipality
+    if _query_parts(parts[0]) == ("sawata", "barangay"):
+        barangay = index.places.get("1102324013")
+        if barangay and (barangay.name, barangay.level, barangay.parent) == (
+            "Poblacion",
+            "barangay",
+            municipality.code,
+        ):
+            return barangay
+    return None
+
+
 @mcp.tool(
     title="Resolve a Philippine place to its PSGC code",
     tags={"location", "philippines", "psgc"},
@@ -419,6 +456,9 @@ async def resolve_ph_location(query: str) -> dict:
     except PSGCFetchError as exc:
         return _failure(str(exc), matched=False, alternatives=[])
     places, score = _resolve_candidates(index, query)
+    renamed = None if places else _sawata_rename(index, query)
+    if renamed:
+        places, score = [renamed], 1.0
     if len(places) != 1:
         if places:
             caveat = (
@@ -438,8 +478,14 @@ async def resolve_ph_location(query: str) -> dict:
             ),
             **index.source(),
         }
+    description = index.describe(places[0])
+    if renamed:
+        description["caveats"] = [
+            "Matched a former name under RA 11814 (PSA Q2 2026). "
+            "The name and hierarchy shown are current for the returned PSGC edition."
+        ]
     return {
-        **index.describe(places[0]),
+        **description,
         "data_status": "success",
         "matched": True,
         "ambiguous": False,
