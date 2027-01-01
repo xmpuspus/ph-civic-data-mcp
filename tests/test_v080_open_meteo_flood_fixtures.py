@@ -327,6 +327,7 @@ async def test_a_psgc_outage_during_resolution_is_upstream_error_not_unknown_pla
         pytest.param("2026-09-05", [None, None], id="null-central-with-bounds"),
         pytest.param("2026-09-05", ["NaN", "-Infinity"], id="nonfinite-central-with-bounds"),
         pytest.param(None, [5.0, None], id="finite-only-on-rejected-date"),
+        pytest.param("2027-02-29", [5.0, None], id="impossible-date"),
     ],
 )
 async def test_no_usable_discharge_is_indeterminate_and_same_key_recovers(
@@ -373,3 +374,45 @@ async def test_no_usable_discharge_is_indeterminate_and_same_key_recovers(
         cached = (await client.call_tool("get_flood_forecast", args)).structured_content
         assert cached == recovered
         assert calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_date",
+    ["2027-02-29", "2028-02-29T00:00:00", "20280229", "2028-W09-2", " 2028-02-29 "],
+)
+async def test_invalid_daily_key_drops_only_its_own_values(monkeypatch, bad_date):
+    daily = {
+        "time": ["2028-02-28", bad_date, "2028-02-29"],
+        "river_discharge": [None, 99, 0],
+        "river_discharge_min": [1, 90, 0],
+        "river_discharge_max": [3, 100, 2],
+    }
+    calls = 0
+
+    async def fetch(client, method, url, **kwargs):
+        nonlocal calls
+        calls += 1
+        return _json_response(method, url, {"daily": daily})
+
+    monkeypatch.setattr(flood_module, "fetch_with_retry", fetch)
+    result = await flood_module.get_flood_forecast("Marikina", forecast_days=3)
+    assert result["data_status"] == "success"
+    assert result["days"] == [
+        {
+            "date": "2028-02-28",
+            "river_discharge_m3s": None,
+            "river_discharge_min_m3s": 1.0,
+            "river_discharge_max_m3s": 3.0,
+        },
+        {
+            "date": "2028-02-29",
+            "river_discharge_m3s": 0.0,
+            "river_discharge_min_m3s": 0.0,
+            "river_discharge_max_m3s": 2.0,
+        },
+    ]
+    assert any("daily.time" in c and "1" in c for c in result["caveats"])
+    assert "not a gauge reading" in result["note"]
+    assert await flood_module.get_flood_forecast("Marikina", forecast_days=3) == result
+    assert calls == 1

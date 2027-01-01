@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from ph_civic_data_mcp._mcp import mcp
 from ph_civic_data_mcp.utils.cache import CACHES, cache_key
@@ -119,7 +119,8 @@ async def get_flood_forecast(location: str, forecast_days: int = 7, past_days: i
     river_discharge list shorter than daily.time (including an empty
     list), returns data_status "indeterminate", with upstream_error true,
     days [], and is never cached. The same applies when no readable forecast date
-    has a finite river_discharge value.
+    has a finite river_discharge value. Rows without a valid YYYY-MM-DD
+    date are skipped and reported in caveats on partial success.
 
     Args:
         location: City, municipality, or province name.
@@ -278,7 +279,11 @@ async def _forecast_uncached(location: str, forecast_days: int, past_days: int, 
 
     days: list[dict] = []
     for i, raw_date in enumerate(times):
-        if not isinstance(raw_date, str) or not raw_date:
+        # fromisoformat also accepts compact and ISO week dates.
+        try:
+            if date.fromisoformat(raw_date).isoformat() != raw_date:
+                continue
+        except (TypeError, ValueError):
             continue
         days.append(
             {
@@ -314,6 +319,14 @@ async def _forecast_uncached(location: str, forecast_days: int, past_days: int, 
         "river_discharge_min_m3s": daily_units.get("river_discharge_min", "m³/s"),
     }
 
+    caveats = []
+    skipped = len(times) - len(days)
+    if skipped:
+        caveats.append(
+            f"Skipped {skipped} forecast row(s) with invalid daily.time dates. "
+            "Expected calendar dates in YYYY-MM-DD format."
+        )
+
     result = {
         "location": location,
         "latitude": _to_float(payload.get("latitude")) or lat,
@@ -325,7 +338,7 @@ async def _forecast_uncached(location: str, forecast_days: int, past_days: int, 
         "data_status": DATA_STATUS_SUCCESS,
         "upstream_error": False,
         "validation_error": False,
-        "caveats": [],
+        "caveats": caveats,
         "note": RIVER_DISCHARGE_NOTE,
         "source": OPEN_METEO_FLOOD_SOURCE,
         "source_url": OPEN_METEO_FLOOD_URL,
