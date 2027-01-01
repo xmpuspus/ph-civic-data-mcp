@@ -7,6 +7,7 @@ https://open-meteo.com/en/docs/air-quality-api
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 
 from ph_civic_data_mcp._mcp import mcp
@@ -71,23 +72,23 @@ def _as_dict(value: object) -> dict:
     },
 )
 async def get_air_quality(location: str) -> dict:
-    """Real-time air quality for a Philippine city via Open-Meteo (no API key).
+    """Current modeled air quality for a Philippine city via Open-Meteo (no API key).
 
     Returns PM2.5, PM10, CO, NO2, SO2, and O3, plus European AQI and US AQI
     with category interpretation. Covers about 80 major PH cities through a
     local coordinate table. measured_at is always UTC, never Asia/Manila
     time. Examples:
 
-      get_air_quality("Manila")     # current readings for Metro Manila
-      get_air_quality("Cebu City")  # current readings for Cebu City
-      get_air_quality("Davao")      # current readings for Davao City
+      get_air_quality("Manila")     # modeled estimates for Metro Manila
+      get_air_quality("Cebu City")  # modeled estimates for Cebu City
+      get_air_quality("Davao")      # modeled estimates for Davao City
 
     On failure: a location not in the coordinate table returns data_status
     "invalid_request", with validation_error true and a caveat naming the
     location. An Open-Meteo fetch failure returns data_status
     "unavailable", with upstream_error true and the real error text in
-    caveats. A response with no time, an unparseable time, or no pollutant
-    field returns data_status "indeterminate", with upstream_error true and
+    caveats. A response with no time, an unparseable time, no pollutant, or an
+    invalid pollutant or AQI value returns data_status "indeterminate", with upstream_error true and
     a caveat naming the problem.
 
     Args:
@@ -194,6 +195,26 @@ async def get_air_quality(location: str) -> dict:
             "Open-Meteo Air Quality",
             OPEN_METEO_AQ_URL,
             f"Open-Meteo AQ sent an unparseable current.time value: {measured_at_raw!r}.",
+            data_status="indeterminate",
+            location=location,
+            latitude=lat,
+            longitude=lng,
+        )
+
+    # Validate before rounding so a negative fraction cannot become a Good AQI.
+    for field in (*pollutant_fields, "us_aqi", "european_aqi"):
+        value = current.get(field)
+        if value is None:
+            continue
+        try:
+            if type(value) in (int, float) and value >= 0 and math.isfinite(value):
+                continue
+        except OverflowError:
+            pass
+        return failure_result(
+            "Open-Meteo Air Quality",
+            OPEN_METEO_AQ_URL,
+            f"Open-Meteo AQ sent invalid current.{field}. Expected a finite nonnegative number.",
             data_status="indeterminate",
             location=location,
             latitude=lat,

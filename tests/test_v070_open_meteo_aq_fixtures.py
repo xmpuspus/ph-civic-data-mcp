@@ -187,3 +187,46 @@ async def test_a_schema_drift_body_is_reported_not_a_crash(monkeypatch):
     result = await aq_module.get_air_quality("Manila")
     assert result["upstream_error"] is True
     assert len(CACHES["open_meteo_aq"]) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("us_aqi", -1),
+        ("us_aqi", -0.1),
+        ("european_aqi", -0.1),
+        ("us_aqi", False),
+        ("european_aqi", "unknown"),
+        ("us_aqi", float("inf")),
+        ("pm2_5", -1),
+        ("pm10", True),
+        ("carbon_monoxide", float("nan")),
+        ("nitrogen_dioxide", "bad"),
+        ("sulphur_dioxide", []),
+        ("ozone", -0.01),
+    ],
+)
+async def test_invalid_reading_is_uncached_and_same_location_recovers(monkeypatch, field, value):
+    current = {"time": "2027-01-02T00:00", "pm2_5": 0, "us_aqi": 0}
+    readings = iter([{**current, field: value}, current])
+
+    async def fetch(client, method, url, **kwargs):
+        # Inject decoded values so nonfinite cases reach the parser.
+        response = _json_response(method, url, {})
+        reading = next(readings)
+        monkeypatch.setattr(response, "json", lambda: {"current": reading})
+        return response
+
+    monkeypatch.setattr(aq_module, "fetch_with_retry", fetch)
+    failed = await aq_module.get_air_quality("Manila")
+    assert failed["data_status"] == "indeterminate" and failed["upstream_error"]
+    assert failed.get("aqi_category") is None
+    assert any(field in c for c in failed["caveats"])
+    assert not CACHES["open_meteo_aq"]
+
+    recovered = await aq_module.get_air_quality("Manila")
+    assert recovered["pm2_5"] == 0.0 and recovered["pm10"] is None
+    assert recovered["us_aqi"] == 0 and recovered["european_aqi"] is None
+    assert recovered["aqi_category"] == "Good"
+    assert await aq_module.get_air_quality("Manila") == recovered
